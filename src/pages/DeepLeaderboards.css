@@ -355,30 +355,62 @@
   .deep-table th, .deep-table td {
     padding: 5px 6px;
   }
-  .deep-table .deep-th-name, .deep-name {
-    min-width: 120px;
-    position: sticky;
-    left: 40px;
-    background: inherit;
-    z-index: 2;
-  }
+  /* Three-column sticky chain: rank → cmp checkbox → name. The
+   *  comparison-feature checkbox sits between rank and name; if
+   *  it's left non-sticky, the natural-position of cells past the
+   *  sticky boundary leaks visibly through the gap as the user
+   *  scrolls right. Pin all three and align name's sticky offset
+   *  to (rank + cmp) widths so the next non-sticky column starts
+   *  flush against name's right edge.
+   */
   .deep-table .deep-th-rank, .deep-rank {
     position: sticky;
     left: 0;
     background: inherit;
     z-index: 2;
+    width: 30px;
+    min-width: 30px;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  .deep-table .deep-th-cmp, .deep-cmp-cell {
+    position: sticky;
+    left: 30px;
+    background: inherit;
+    z-index: 2;
+    width: 30px;
+    min-width: 30px;
+    padding-left: 2px;
+    padding-right: 2px;
+  }
+  .deep-table .deep-th-name, .deep-name {
+    min-width: 120px;
+    position: sticky;
+    left: 60px;
+    background: inherit;
+    z-index: 2;
   }
   .deep-table thead th.deep-th-name,
-  .deep-table thead th.deep-th-rank {
+  .deep-table thead th.deep-th-rank,
+  .deep-table thead th.deep-th-cmp {
     background: var(--panel-bg-elev-strong);
   }
   .deep-table tbody td.deep-name,
-  .deep-table tbody td.deep-rank {
+  .deep-table tbody td.deep-rank,
+  .deep-table tbody td.deep-cmp-cell {
     background: var(--panel-bg-elev);
   }
   .deep-table tbody tr:hover td.deep-name,
-  .deep-table tbody tr:hover td.deep-rank {
+  .deep-table tbody tr:hover td.deep-rank,
+  .deep-table tbody tr:hover td.deep-cmp-cell {
     background: var(--panel-bg-row-hover);
+  }
+  /* Subtle right-edge shadow on the rightmost sticky cell so the
+   *  reader can tell at a glance that the columns to the right are
+   *  scrollable and that no peer-through is happening underneath. */
+  .deep-table tbody td.deep-name,
+  .deep-table thead th.deep-th-name {
+    box-shadow: 4px 0 6px -3px rgba(0, 0, 0, 0.5);
   }
 }
 

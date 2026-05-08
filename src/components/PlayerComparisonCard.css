@@ -4,8 +4,8 @@
 
 .cmp-card {
   margin: 14px 0 18px;
-  padding: 14px 16px 16px;
-  background: rgba(15, 23, 42, 0.5);
+  padding: 12px 14px 14px;
+  background: rgba(15, 23, 42, 0.65);
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 12px;
   color: var(--panel-text);
@@ -13,37 +13,63 @@
 
 .cmp-card-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
+  gap: 10px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.cmp-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .cmp-card-title {
-  font-size: 1.05rem;
+  font-size: 1rem;
   font-weight: 700;
   color: var(--panel-text-brighter);
-  margin-right: 10px;
+  margin-right: 8px;
 }
 .cmp-card-sub {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--panel-text-muted);
 }
 
+.cmp-save,
 .cmp-clear {
   background: transparent;
   border: 1px solid rgba(148, 163, 184, 0.35);
   color: var(--panel-text-muted);
-  padding: 4px 12px;
+  padding: 4px 10px;
   border-radius: 6px;
   font-size: 0.78rem;
   cursor: pointer;
   font-family: inherit;
+  white-space: nowrap;
 }
+.cmp-save {
+  border-color: rgba(59, 130, 246, 0.45);
+  color: #bfdbfe;
+}
+.cmp-save:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.12);
+  border-color: rgba(59, 130, 246, 0.7);
+}
+.cmp-save:disabled { opacity: 0.55; cursor: progress; }
 .cmp-clear:hover {
   background: rgba(239, 68, 68, 0.12);
   border-color: rgba(239, 68, 68, 0.5);
   color: #fecaca;
+}
+.cmp-error {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+  font-size: 0.75rem;
 }
 
 .cmp-table-wrap {
@@ -56,21 +82,30 @@
 .cmp-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.84rem;
+  font-size: 0.82rem;
   font-variant-numeric: tabular-nums;
 }
 
 .cmp-table thead th {
   text-align: left;
-  padding: 10px 12px;
+  padding: 8px 10px;
   background: rgba(15, 23, 42, 0.6);
   border-bottom: 1px solid rgba(148, 163, 184, 0.2);
   vertical-align: top;
 }
-.cmp-metric-col { width: 180px; }
+.cmp-metric-col {
+  width: 140px;
+  /* Sticky metric label so the user can compare across players while
+   *  horizontally scrolling on narrow viewports without losing the
+   *  row labels. */
+  position: sticky;
+  left: 0;
+  background: rgba(8, 14, 26, 0.92);
+  z-index: 1;
+}
 .cmp-player-col {
   border-top: 3px solid #3b82f6;
-  min-width: 160px;
+  min-width: 130px;
 }
 .cmp-player-head {
   display: flex;
@@ -105,8 +140,14 @@
 }
 
 .cmp-table tbody td {
-  padding: 7px 12px;
+  padding: 4px 10px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+.cmp-table tbody td.cmp-metric-name {
+  position: sticky;
+  left: 0;
+  background: rgba(8, 14, 26, 0.92);
+  z-index: 1;
 }
 .cmp-table tbody tr:hover td {
   background: rgba(59, 130, 246, 0.06);

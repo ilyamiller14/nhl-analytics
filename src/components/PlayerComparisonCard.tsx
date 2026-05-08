@@ -9,7 +9,9 @@
  * is responsive — players stack on narrow viewports.
  */
 
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { toPng } from 'html-to-image';
 import { getTeamPrimaryColor } from '../constants/teams';
 import './PlayerComparisonCard.css';
 
@@ -118,16 +120,74 @@ function findLeader(players: ComparisonPlayer[], m: Metric): number | null {
 }
 
 export default function PlayerComparisonCard({ players, onClear, onRemove }: Props) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveErr, setSaveErr] = useState<string | null>(null);
+
+  async function handleCopyImage() {
+    if (!cardRef.current) return;
+    setSaveErr(null);
+    setSaving(true);
+    try {
+      const dataUrl = await toPng(cardRef.current, {
+        cacheBust: true,
+        pixelRatio: 2,
+        backgroundColor: '#0b1220',
+        style: { transform: 'none' },
+        // The card is transient (toggles on selection) so we can capture
+        // it directly without cloning into a hidden offscreen frame, the
+        // way PlayerProfile does for the share card.
+      });
+      // Try Clipboard API first (one-tap paste into chats); fall back to
+      // a plain download anchor when the browser doesn't support it
+      // (e.g., iOS Safari Clipboard.write isn't reliable for images yet).
+      const blob = await (await fetch(dataUrl)).blob();
+      try {
+        if ('clipboard' in navigator && 'write' in navigator.clipboard) {
+          await (navigator.clipboard as Clipboard).write([
+            new ClipboardItem({ 'image/png': blob }),
+          ]);
+          setSaving(false);
+          setSaveErr('Copied!');
+          setTimeout(() => setSaveErr(null), 1500);
+          return;
+        }
+      } catch { /* fall through to download */ }
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `player-comparison-${players.map(p => p.name.replace(/\s+/g, '_')).join('-vs-')}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      setSaveErr((err as Error).message || 'Could not save image');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (players.length === 0) return null;
   return (
-    <div className="cmp-card">
+    <div className="cmp-card" ref={cardRef}>
       <div className="cmp-card-header">
         <div>
           <span className="cmp-card-title">Player Comparison</span>
           <span className="cmp-card-sub">{players.length} selected · highlighted cell = leader</span>
         </div>
-        <button type="button" className="cmp-clear" onClick={onClear}>Clear all</button>
+        <div className="cmp-actions">
+          <button
+            type="button"
+            className="cmp-save"
+            onClick={handleCopyImage}
+            disabled={saving}
+            title="Copy image to clipboard (or download)"
+          >{saving ? 'Saving…' : (saveErr === 'Copied!' ? '✓ Copied' : 'Copy image')}</button>
+          <button type="button" className="cmp-clear" onClick={onClear}>Clear</button>
+        </div>
       </div>
+      {saveErr && saveErr !== 'Copied!' && (
+        <div className="cmp-error">{saveErr}</div>
+      )}
 
       <div className="cmp-table-wrap">
         <table className="cmp-table">
