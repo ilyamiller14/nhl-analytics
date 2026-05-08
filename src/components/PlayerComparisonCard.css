@@ -1,0 +1,137 @@
+/* Player comparison card — sits above the leaderboard table on
+   Deep Analytics when 2+ players are selected. Reuses the panel
+   token system so it visually matches the rest of the page. */
+
+.cmp-card {
+  margin: 14px 0 18px;
+  padding: 14px 16px 16px;
+  background: rgba(15, 23, 42, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 12px;
+  color: var(--panel-text);
+}
+
+.cmp-card-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.cmp-card-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--panel-text-brighter);
+  margin-right: 10px;
+}
+.cmp-card-sub {
+  font-size: 0.8rem;
+  color: var(--panel-text-muted);
+}
+
+.cmp-clear {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--panel-text-muted);
+  padding: 4px 12px;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  font-family: inherit;
+}
+.cmp-clear:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.5);
+  color: #fecaca;
+}
+
+.cmp-table-wrap {
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(8, 14, 26, 0.55);
+}
+
+.cmp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmp-table thead th {
+  text-align: left;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.6);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  vertical-align: top;
+}
+.cmp-metric-col { width: 180px; }
+.cmp-player-col {
+  border-top: 3px solid #3b82f6;
+  min-width: 160px;
+}
+.cmp-player-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.cmp-player-name {
+  color: var(--panel-text-brighter);
+  font-weight: 700;
+  font-size: 0.95rem;
+  text-decoration: none;
+}
+.cmp-player-name:hover { text-decoration: underline; }
+.cmp-remove {
+  background: transparent;
+  border: none;
+  color: var(--panel-text-muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.cmp-remove:hover { color: #fecaca; background: rgba(239, 68, 68, 0.15); }
+.cmp-player-meta {
+  display: flex;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--panel-text-muted);
+}
+
+.cmp-table tbody td {
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+.cmp-table tbody tr:hover td {
+  background: rgba(59, 130, 246, 0.06);
+}
+.cmp-table tbody tr:last-child td { border-bottom: none; }
+
+.cmp-metric-name {
+  color: var(--panel-text-muted);
+  font-size: 0.82rem;
+}
+
+.cmp-cell {
+  text-align: right;
+  color: var(--panel-text);
+}
+.cmp-leader {
+  background: rgba(34, 197, 94, 0.18);
+  color: #bbf7d0;
+  font-weight: 700;
+  border-radius: 4px;
+}
+
+.cmp-footnote {
+  margin-top: 10px;
+  font-size: 0.74rem;
+  color: var(--panel-text-muted);
+  line-height: 1.45;
+}

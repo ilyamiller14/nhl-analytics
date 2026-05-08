@@ -760,19 +760,21 @@ export default function PlayerAnalyticsCard({
           const shotsToShow = shotEvents || analytics?.playerShots;
           const hasShots = !!(shotsToShow && shotsToShow.length > 0);
           const historyPosition: 'F' | 'D' | 'G' = warResult.position;
-          // The DNA radar + archetype label is the "what kind of
-          // player is this" headline. Previously this was only
-          // computed and rendered on the no-WAR fallback path,
-          // so the typical WAR-present share card silently dropped
-          // the most shareable element on the card. When dnaData
-          // is available we surface it next to the WAR breakdown;
-          // SpatialSignaturePanel acts as the shot-volume fallback
-          // for low-signal cases (e.g., goalies — handled by a
-          // separate card — or when skaterAverages didn't load).
+          // Layout intent (v6.8):
+          //   row 1 — WAR breakdown, full card width
+          //   row 2 — left column: DNA radar stacked above the shot
+          //           heatmap; right column: 3-yr WAR/82 trend strip
+          //           (compressed — the trend itself only needs ~3
+          //           sparkline cells of width).
+          // Previously the right slot in row 1 was a single-pick
+          // DNA-OR-heatmap. This stacks them so the share card
+          // surfaces both the "what kind of player" radar AND the
+          // "where do their shots come from" heatmap together,
+          // freeing horizontal real estate for the trend strip.
           const showDna = !!dnaData;
           return (
             <>
-              <div className={`bottom-war-full${hasShots || showDna ? '' : ' bottom-war-full-solo'}`}>
+              <div className="bottom-war-full bottom-war-full-solo">
                 <div className="share-war-breakdown">
                   {/* WARBreakdown sizes its SVG via viewBox; we pass a
                       nominal width that the CSS overrides via the flex
@@ -788,37 +790,37 @@ export default function PlayerAnalyticsCard({
                     compact
                   />
                 </div>
-                {showDna ? (
-                  <div className="share-spatial-panel share-dna-slot">
-                    <PlayerDNARadar axes={dnaData!.axes} archetype={dnaData!.archetype} />
-                  </div>
-                ) : hasShots ? (
-                  <div className="share-spatial-panel">
-                    <SpatialSignaturePanel
-                      shots={shotsToShow!}
-                      width={400}
-                      height={340}
-                      smoothSigma={1.4}
-                    />
-                  </div>
-                ) : null}
               </div>
-              {/* 3-year WAR history strip — flat sibling of
-                  bottom-war-full so each gets its own flex allocation
-                  in the card's column layout. (Wrapping them in a
-                  bottom-war-block caused the WAR breakdown SVG to
-                  overflow vertically into the strip's space because
-                  the SVG's natural content height defeats nested
-                  flex stretch.) Only renders when we have a playerId. */}
-              {_playerId != null && (
-                <div className="share-war-history">
-                  <WARHistoryStrip
-                    playerId={_playerId}
-                    position={historyPosition}
-                    currentSeasonResult={warResult}
-                    compact
-                    title="3-Year WAR/82"
-                  />
+              {(showDna || hasShots || _playerId != null) && (
+                <div className="bottom-card-extras">
+                  <div className="bottom-extras-left">
+                    {showDna && (
+                      <div className="share-dna-slot">
+                        <PlayerDNARadar axes={dnaData!.axes} archetype={dnaData!.archetype} />
+                      </div>
+                    )}
+                    {hasShots && (
+                      <div className="share-spatial-panel">
+                        <SpatialSignaturePanel
+                          shots={shotsToShow!}
+                          width={400}
+                          height={260}
+                          smoothSigma={1.4}
+                        />
+                      </div>
+                    )}
+                  </div>
+                  {_playerId != null && (
+                    <div className="bottom-extras-right">
+                      <WARHistoryStrip
+                        playerId={_playerId}
+                        position={historyPosition}
+                        currentSeasonResult={warResult}
+                        compact
+                        title="3-Year WAR/82"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </>

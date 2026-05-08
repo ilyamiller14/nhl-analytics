@@ -382,6 +382,58 @@
   }
 }
 
+/* Comparison-selection accent on the skater table */
+.deep-th-cmp {
+  width: 28px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--panel-text-muted);
+}
+.deep-cmp-cell {
+  text-align: center;
+  width: 28px;
+}
+.deep-cmp-cell input[type="checkbox"] {
+  cursor: pointer;
+  width: 14px;
+  height: 14px;
+  accent-color: #3b82f6;
+}
+.deep-cmp-cell input[type="checkbox"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+.deep-row-selected td {
+  background: rgba(59, 130, 246, 0.10);
+}
+.deep-row-selected:hover td {
+  background: rgba(59, 130, 246, 0.18);
+}
+.deep-cmp-hint {
+  margin: 10px 0 12px;
+  padding: 8px 14px;
+  background: rgba(59, 130, 246, 0.10);
+  border: 1px solid rgba(59, 130, 246, 0.32);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--panel-text);
+  font-size: 0.85rem;
+}
+.deep-cmp-clear {
+  margin-left: auto;
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: var(--panel-text-muted);
+  padding: 3px 10px;
+  border-radius: 5px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  font-family: inherit;
+}
+.deep-cmp-clear:hover { color: #fecaca; border-color: rgba(239, 68, 68, 0.5); }
+
 /* Very small phones — further tighten cells. */
 @media (max-width: 480px) {
   .deep-table {

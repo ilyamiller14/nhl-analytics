@@ -103,6 +103,7 @@
 .player-analytics-card > .metrics-row { flex: 0 0 auto; }
 .player-analytics-card > .bottom-columns,
 .player-analytics-card > .bottom-war-full { flex: 1 1 auto; min-height: 0; }
+.player-analytics-card > .bottom-card-extras { flex: 0 0 auto; min-height: 0; }
 .player-analytics-card > .share-war-history { flex: 0 0 auto; }
 .player-analytics-card > .card-footer { flex: 0 0 auto; margin-top: auto; padding-top: 1rem; }
 
@@ -703,6 +704,85 @@
   .share-war-history {
     padding: 0.4rem 0.5rem;
   }
+}
+
+/* ============================================================
+   bottom-card-extras (v6.8): two-column row that lives BELOW the
+   full-width WAR breakdown.
+     left  — DNA radar stacked above shot heatmap
+     right — 3-year WAR/82 trend strip (compressed)
+   The trend strip doesn't need much horizontal space (3 sparklines
+   + position cohort label), so we cap it at ~38% of card width and
+   give the rest to the radar+heatmap stack. On the mobile preview
+   width the columns stack vertically and the heatmap drops below
+   the radar as the user requested.
+   ============================================================ */
+.bottom-card-extras {
+  display: flex;
+  flex-direction: row;
+  gap: 1rem;
+  align-items: stretch;
+  width: 100%;
+  padding: 0 0.5rem;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.bottom-extras-left {
+  flex: 1 1 60%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.bottom-extras-left .share-dna-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.bottom-extras-left .share-dna-slot .player-dna-container {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.bottom-extras-left .share-dna-slot .player-dna-container svg {
+  width: min(260px, 100%);
+  height: auto;
+  max-height: 240px;
+}
+.bottom-extras-left .share-dna-slot .dna-archetype {
+  font-size: 0.95rem;
+  letter-spacing: 1.5px;
+  margin-top: 0.2rem;
+}
+.bottom-extras-left .share-spatial-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+.bottom-extras-left .share-spatial-panel svg {
+  max-width: 100%;
+  height: auto;
+}
+.bottom-extras-right {
+  flex: 0 1 38%;
+  background: rgba(15, 23, 42, 0.32);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.bottom-extras-right > * {
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .bottom-card-extras { flex-direction: column; }
+  .bottom-extras-left, .bottom-extras-right { flex: 1 1 auto; }
 }
 
 /* Rolling Section */

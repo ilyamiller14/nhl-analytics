@@ -113,36 +113,56 @@ function normalizePosition(pos) {
 // Prefers: active players, then matching team abbrev (current or last), then active-by-active.
 // Rationale: search.d3.nhle returns retired homonyms first (e.g. "Jack Hughes" returns
 // the 1981 Devils D before the active NJD center), so limit=1 is wrong.
+//
+// CRITICAL: every candidate must STRICTLY match the search name post-
+// normalization before we accept it. Without this, the NHL search's
+// loose prefix matching silently maps unrelated players to the same
+// playerId — e.g. "Jeff Petry" (no longer active) → returns "Jeff
+// Skinner" first (active, matches "Jeff" prefix), and we'd assign
+// Skinner's playerId 8473507 to Petry's $775K cap-hit row. Confirmed
+// 106 such collisions in the prior contracts JSON build. Strict match
+// → null, which is correct ("we couldn't find this player").
 async function searchPlayerId(name, teamAbbrev) {
   try {
     const searchName = normalizeName(name);
+    const target = normalizeForCompare(searchName);
     const url = `https://search.d3.nhle.com/api/v1/search/player?culture=en-us&limit=10&q=${encodeURIComponent(searchName)}&active=true`;
     const body = await fetchPage(url);
     let results = JSON.parse(body);
     if (!Array.isArray(results) || results.length === 0) {
-      // fallback: allow inactive (some prospects/minors)
       const urlAll = `https://search.d3.nhle.com/api/v1/search/player?culture=en-us&limit=10&q=${encodeURIComponent(searchName)}`;
       const body2 = await fetchPage(urlAll);
       results = JSON.parse(body2);
       if (!Array.isArray(results) || results.length === 0) return null;
     }
+    const fullName = (r) => `${r.firstName || ''} ${r.lastName || ''}`.trim() || r.name || '';
+    const matches = results.filter(r => normalizeForCompare(fullName(r)) === target);
+    if (matches.length === 0) return null;
     // 1) active + team match
     if (teamAbbrev) {
-      const teamMatch = results.find(r => r.active && (r.teamAbbrev === teamAbbrev || r.lastTeamAbbrev === teamAbbrev));
+      const teamMatch = matches.find(r => r.active && (r.teamAbbrev === teamAbbrev || r.lastTeamAbbrev === teamAbbrev));
       if (teamMatch) return teamMatch.playerId;
     }
     // 2) any active
-    const anyActive = results.find(r => r.active);
+    const anyActive = matches.find(r => r.active);
     if (anyActive) return anyActive.playerId;
     // 3) team match regardless of active
     if (teamAbbrev) {
-      const teamOnly = results.find(r => r.teamAbbrev === teamAbbrev || r.lastTeamAbbrev === teamAbbrev);
+      const teamOnly = matches.find(r => r.teamAbbrev === teamAbbrev || r.lastTeamAbbrev === teamAbbrev);
       if (teamOnly) return teamOnly.playerId;
     }
-    // 4) first result
-    return results[0].playerId;
+    // 4) any strict-name match
+    return matches[0].playerId;
   } catch { /* skip */ }
   return null;
+}
+
+function normalizeForCompare(s) {
+  if (!s) return '';
+  return s.normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
 }
 
 /**

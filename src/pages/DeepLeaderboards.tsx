@@ -17,7 +17,11 @@ import { loadRAPM, type RAPMArtifact } from '../services/rapmService';
 import { loadContracts } from '../services/contractService';
 import { getNhlStatsUrl } from '../config/api';
 import RAPMScatter from '../components/charts/RAPMScatter';
+import PlayerComparisonCard from '../components/PlayerComparisonCard';
+import type { ComparisonPlayer } from '../components/PlayerComparisonCard';
 import './DeepLeaderboards.css';
+
+const MAX_COMPARE = 5;
 
 type Mode = 'skaters' | 'goalies' | 'teams' | 'rapm';
 type PosFilter = 'ALL' | 'F' | 'D' | 'C' | 'L' | 'R';
@@ -116,6 +120,52 @@ interface TeamRow {
   totalWAR: number;      // skaterWARSum + goalieWARSum
 }
 
+/**
+ * Aggressive name normalization for contract ↔ NHL roster matching.
+ * Strips diacritics ("Lukáš Dostál" → "lukasdostal"), case, and any
+ * non-letter character. Also handles the "Last, First" CapWages format
+ * by joining tokens and the "Anthony (AJ) Spellacy" parens form.
+ */
+function normalizeContractName(name: string): string {
+  if (!name) return '';
+  let s = name;
+  if (s.includes(',')) {
+    const parts = s.split(',').map(p => p.trim());
+    if (parts.length === 2) s = `${parts[1]} ${parts[0]}`;
+  }
+  return s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '') // strip combining marks
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+}
+
+/**
+ * Resolve a player's cap hit from the contract index, rejecting byId
+ * matches whose contract name disagrees with the NHL roster name (the
+ * playerId-collision class of bug — see capIndex comment). Returns the
+ * cap hit when we can verify the match, else null.
+ */
+function resolveCapHit(
+  playerId: number,
+  rosterName: string | undefined,
+  capIndex: { byId: Map<number, { capHit: number; name: string }>; byName: Map<string, number | null> } | null,
+): number | null {
+  if (!capIndex) return null;
+  const normRoster = normalizeContractName(rosterName || '');
+  const idHit = capIndex.byId.get(playerId);
+  if (idHit && normRoster && normalizeContractName(idHit.name) === normRoster) {
+    return idHit.capHit;
+  }
+  // ID mapping rejected (no match or name mismatch) — fall back to
+  // unambiguous name match. byName returns null for collisions.
+  if (normRoster) {
+    const byName = capIndex.byName.get(normRoster);
+    if (typeof byName === 'number') return byName;
+  }
+  return null;
+}
+
 export default function DeepLeaderboards() {
   const [tables, setTables] = useState<WARTables | null>(null);
   const [rapm, setRapm] = useState<RAPMArtifact | null>(null);
@@ -135,10 +185,25 @@ export default function DeepLeaderboards() {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [search, setSearch] = useState('');
   const [gemsOnly, setGemsOnly] = useState(false);
+  // Selected playerIds for the comparison card. Stored as array (not
+  // Set) so React's referential-equality memos see a new value when
+  // we add/remove. Capped at MAX_COMPARE to keep the side-by-side
+  // table readable on a 1400px max-width container.
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [playerNames, setPlayerNames] = useState<Map<number, string>>(new Map());
+  // Cap index keeps the contract NAME alongside the playerId mapping so
+  // that the skater-row builder can verify the lookup before trusting it.
+  // CapWages → NHL search resolution (build-contracts.cjs) silently maps
+  // unrelated players to the same playerId on first-letter prefix
+  // collisions ("Jeff Petry" → 8473507 = Jeff Skinner; "Caden Price" →
+  // 8471679 = Carey Price; etc — ~106 colliding IDs as of May 2026).
+  // Without name verification, last-write-wins in byId silently swaps
+  // cap hits between unrelated players and corrupts the Hidden Gem
+  // ranking. byName uses sentinel `null` to mark ambiguous names so we
+  // don't fall back to a colliding match when byId is rejected.
   const [capIndex, setCapIndex] = useState<{
-    byId: Map<number, number>; // playerId -> capHit
-    byName: Map<string, number>; // normalizedName -> capHit
+    byId: Map<number, { capHit: number; name: string }>;
+    byName: Map<string, number | null>;
   } | null>(null);
 
   useEffect(() => {
@@ -160,20 +225,41 @@ export default function DeepLeaderboards() {
   }, []);
 
   // Load contract data — static fallback ships with 1500+ players.
+  // Two-phase index build:
+  //   1. byId: playerId → {capHit, name}. When two contracts claim the
+  //      same playerId we keep the most-likely-correct one by preferring
+  //      higher cap hits (the colliding ELC dupe is almost always the
+  //      junk one — the real NHL skater earning $9M won't get
+  //      overwritten by a $775K minor leaguer that the scraper
+  //      mis-resolved). We still verify against the NHL roster name at
+  //      lookup time, so a wrong-but-higher dupe still gets rejected.
+  //   2. byName: normName → capHit, with `null` written if the same
+  //      normalized name appears with two different cap hits (ambiguous
+  //      — don't return a value, since picking either one would be
+  //      wrong half the time).
   useEffect(() => {
     loadContracts().then(data => {
       if (!data) return;
-      const byId = new Map<number, number>();
-      const byName = new Map<string, number>();
+      const byId = new Map<number, { capHit: number; name: string }>();
+      const byName = new Map<string, number | null>();
       for (const team of Object.values(data.teams)) {
         for (const p of team.players) {
           if (p.capHit == null) continue;
           if (p.playerId != null) {
             const pid = typeof p.playerId === 'string' ? parseInt(p.playerId, 10) : p.playerId;
-            if (!isNaN(pid)) byId.set(pid, p.capHit);
+            if (!isNaN(pid)) {
+              const existing = byId.get(pid);
+              if (!existing || p.capHit > existing.capHit) {
+                byId.set(pid, { capHit: p.capHit, name: p.name || '' });
+              }
+            }
           }
-          const norm = (p.name || '').toLowerCase().replace(/[^a-z]/g, '');
-          if (norm) byName.set(norm, p.capHit);
+          const norm = normalizeContractName(p.name || '');
+          if (norm) {
+            const prev = byName.get(norm);
+            if (prev === undefined) byName.set(norm, p.capHit);
+            else if (prev !== null && prev !== p.capHit) byName.set(norm, null);
+          }
         }
       }
       setCapIndex({ byId, byName });
@@ -221,7 +307,7 @@ export default function DeepLeaderboards() {
   const leagueDollarsPerWin = useMemo(() => {
     if (!tables || !capIndex) return 0;
     const caps: number[] = [];
-    for (const v of capIndex.byId.values()) if (v > 0) caps.push(v);
+    for (const v of capIndex.byId.values()) if (v.capHit > 0) caps.push(v.capHit);
     if (caps.length === 0) return 0;
     caps.sort((a, b) => a - b);
     const p05 = caps[Math.max(0, Math.floor(caps.length * 0.05))];
@@ -265,10 +351,7 @@ export default function DeepLeaderboards() {
       if (row.positionCode === 'G') continue;
       const res = computeSkaterWAR(row, context, rapm);
       const name = playerNames.get(row.playerId) || '';
-      const normName = name.toLowerCase().replace(/[^a-z]/g, '');
-      const capHit = capIndex?.byId.get(row.playerId)
-        ?? (normName ? capIndex?.byName.get(normName) : undefined)
-        ?? null;
+      const capHit = resolveCapHit(row.playerId, name, capIndex);
       let warPerMillion: number | null = null;
       let surplus: number | null = null;
       if (capHit != null && capHit > 0) {
@@ -329,10 +412,7 @@ export default function DeepLeaderboards() {
       if (row.gamesPlayed < Math.min(minGP, 5)) continue;
       const res = computeGoalieWAR(row, context);
       const name = playerNames.get(row.playerId) || '';
-      const normName = name.toLowerCase().replace(/[^a-z]/g, '');
-      const capHit = capIndex?.byId.get(row.playerId)
-        ?? (normName ? capIndex?.byName.get(normName) : undefined)
-        ?? null;
+      const capHit = resolveCapHit(row.playerId, name, capIndex);
       const warPerMillion = capHit != null && capHit > 0 ? res.WAR / (capHit / 1_000_000) : null;
       out.push({
         playerId: row.playerId,
@@ -509,6 +589,57 @@ export default function DeepLeaderboards() {
     if (k === sortKey) setSortDir(d => d === 'asc' ? 'desc' : 'asc');
     else { setSortKey(k); setSortDir('desc'); }
   };
+
+  // Comparison-selection helpers. Resolves selected playerIds against
+  // the *current* skaterRows so the comparison card always shows live
+  // values (RAPM, cap, surplus reflect the present filter context).
+  const toggleSelected = (id: number) => {
+    setSelectedIds(prev => {
+      if (prev.includes(id)) return prev.filter(x => x !== id);
+      if (prev.length >= MAX_COMPARE) return prev;
+      return [...prev, id];
+    });
+  };
+  const clearSelected = () => setSelectedIds([]);
+  const removeSelected = (id: number) => setSelectedIds(prev => prev.filter(x => x !== id));
+
+  const selectedPlayers = useMemo<ComparisonPlayer[]>(() => {
+    if (selectedIds.length === 0) return [];
+    const idIndex = new Map<number, SkaterRow>();
+    for (const r of skaterRows) idIndex.set(r.playerId, r);
+    const out: ComparisonPlayer[] = [];
+    for (const id of selectedIds) {
+      const r = idIndex.get(id);
+      if (!r) continue;
+      out.push({
+        playerId: r.playerId,
+        name: r.name,
+        team: r.team.split(',')[0].trim(),
+        positionCode: r.positionCode,
+        gp: r.gp,
+        WAR: r.WAR,
+        WAR_per_82: r.WAR_per_82,
+        warPerGP: r.warPerGP,
+        GAR: r.GAR,
+        evOffense: r.evOffense,
+        evDefense: r.evDefense,
+        finishing: r.gax,
+        playmaking: r.primaryAssists,
+        turnovers: r.turnovers,
+        faceoffs: r.faceoffs,
+        penaltyDiff: r.penaltyDiff,
+        iG: r.iG,
+        ixG: r.ixG,
+        primaryAssists: r.primaryAssists,
+        onIceXGF: r.onIceXGF,
+        onIceXGA: r.onIceXGA,
+        capHit: r.capHit,
+        warPerMillion: r.warPerMillion,
+        surplus: r.surplus,
+      });
+    }
+    return out;
+  }, [selectedIds, skaterRows]);
 
   if (loadingErr) {
     return (
@@ -694,6 +825,20 @@ export default function DeepLeaderboards() {
           not just bargain scorers. Sorted by WAR / $M cap hit.
         </div>
       )}
+      {mode === 'skaters' && selectedIds.length > 0 && selectedPlayers.length < 2 && (
+        <div className="deep-cmp-hint">
+          <strong>{selectedPlayers.length} selected.</strong> Pick at least one more
+          player to see a side-by-side comparison.
+          <button type="button" className="deep-cmp-clear" onClick={clearSelected}>Clear</button>
+        </div>
+      )}
+      {mode === 'skaters' && selectedPlayers.length >= 2 && (
+        <PlayerComparisonCard
+          players={selectedPlayers}
+          onClear={clearSelected}
+          onRemove={removeSelected}
+        />
+      )}
 
       {mode === 'rapm' ? (
         rapm === null ? (
@@ -731,6 +876,9 @@ export default function DeepLeaderboards() {
               sortKey={sortKey}
               sortDir={sortDir}
               onSort={toggleSort}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelected}
+              maxSelected={MAX_COMPARE}
             />
           )}
           {mode === 'goalies' && (
@@ -771,16 +919,27 @@ function headerCell(label: string, key: SortKey, current: SortKey, dir: string, 
   );
 }
 
-interface SkaterTableProps { rows: SkaterRow[]; sortKey: SortKey; sortDir: 'asc' | 'desc'; onSort: (k: SortKey) => void; }
-function SkaterTable({ rows, sortKey, sortDir, onSort }: SkaterTableProps) {
+interface SkaterTableProps {
+  rows: SkaterRow[];
+  sortKey: SortKey;
+  sortDir: 'asc' | 'desc';
+  onSort: (k: SortKey) => void;
+  selectedIds: number[];
+  onToggleSelect: (id: number) => void;
+  maxSelected: number;
+}
+function SkaterTable({ rows, sortKey, sortDir, onSort, selectedIds, onToggleSelect, maxSelected }: SkaterTableProps) {
   const fmtCap = (c: number | null) => c == null ? '—' : `$${(c / 1_000_000).toFixed(2)}M`;
   const fmtWpm = (v: number | null) => v == null ? '—' : v.toFixed(2);
   const fmtSurplus = (v: number | null) => v == null ? '—' : (v >= 0 ? '+' : '') + `$${(v / 1_000_000).toFixed(1)}M`;
+  const selectedSet = new Set(selectedIds);
+  const limitReached = selectedIds.length >= maxSelected;
   return (
     <table className="deep-table">
       <thead>
         <tr>
           <th className="deep-th-rank">#</th>
+          <th className="deep-th-cmp" title={`Select up to ${maxSelected} players to compare`}>vs</th>
           <th className="deep-th-name">Player</th>
           <th>Pos</th><th>Tm</th>
           {headerCell('GP', 'gp', sortKey, sortDir, onSort)}
@@ -803,9 +962,22 @@ function SkaterTable({ rows, sortKey, sortDir, onSort }: SkaterTableProps) {
         </tr>
       </thead>
       <tbody>
-        {rows.map((r, i) => (
-          <tr key={r.playerId}>
+        {rows.map((r, i) => {
+          const isSelected = selectedSet.has(r.playerId);
+          const disabled = !isSelected && limitReached;
+          return (
+          <tr key={r.playerId} className={isSelected ? 'deep-row-selected' : ''}>
             <td className="deep-rank">{i + 1}</td>
+            <td className="deep-cmp-cell">
+              <input
+                type="checkbox"
+                checked={isSelected}
+                disabled={disabled}
+                onChange={() => onToggleSelect(r.playerId)}
+                title={disabled ? `Limit reached (${maxSelected} max). Deselect to add another.` : 'Add to comparison'}
+                aria-label={`Compare ${r.name}`}
+              />
+            </td>
             <td className="deep-name">
               <Link to={`/player/${r.playerId}`}>{r.name}</Link>
               {r.notes.length > 0 && (
@@ -836,7 +1008,8 @@ function SkaterTable({ rows, sortKey, sortDir, onSort }: SkaterTableProps) {
             <td>{r.iG}</td>
             <td>{r.ixG.toFixed(1)}</td>
           </tr>
-        ))}
+          );
+        })}
       </tbody>
     </table>
   );
