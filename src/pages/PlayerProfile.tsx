@@ -653,13 +653,12 @@ function PlayerProfile() {
     queryKey: ['player-contract', player?.playerId],
     queryFn: async () => {
       if (!player) return null;
+      const fullName = `${player.firstName.default} ${player.lastName.default}`;
       const result = player.playerId
-        ? await getPlayerContract(player.playerId)
+        ? await getPlayerContract(player.playerId, fullName)
         : null;
       if (result) return result;
-      return getPlayerContractByName(
-        `${player.firstName.default} ${player.lastName.default}`
-      );
+      return getPlayerContractByName(fullName);
     },
     enabled: !!player,
     staleTime: ANALYTICS_CACHE.LEAGUE_STATS,

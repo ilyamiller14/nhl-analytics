@@ -772,57 +772,61 @@ export default function PlayerAnalyticsCard({
           // "where do their shots come from" heatmap together,
           // freeing horizontal real estate for the trend strip.
           const showDna = !!dnaData;
+          const hasSidebar = showDna || hasShots || _playerId != null;
+          // Layout (post-mobile-regression fix):
+          //   row 1 — bottom-war-full: WAR breakdown (left, fills) and
+          //           a stacked sidebar (right, narrow) holding the DNA
+          //           radar, shot heatmap, and 3-yr WAR strip.
+          //   The sidebar is an INNER flex child of bottom-war-full
+          //   instead of a sibling row. Card has aspect-ratio: 1/1 so a
+          //   sibling-row sidebar (radar 240px + heatmap 260px + trend)
+          //   exceeded the card's available height on smaller viewports
+          //   and squeezed bottom-war-full to zero — WAR breakdown SVG
+          //   has height: 100% of zero and rendered invisibly. Inner
+          //   sidebar shares the row height; sidebar contents flex-1
+          //   to share the vertical budget.
           return (
             <>
-              <div className="bottom-war-full bottom-war-full-solo">
+              <div className={`bottom-war-full${hasSidebar ? '' : ' bottom-war-full-solo'}`}>
                 <div className="share-war-breakdown">
-                  {/* WARBreakdown sizes its SVG via viewBox; we pass a
-                      nominal width that the CSS overrides via the flex
-                      column + viewBox-driven SVG scale. */}
                   <WARBreakdown
                     result={warResult}
                     title="Wins Above Replacement"
-                    /* Width tuned to match the bottom-war-full slot's
-                       wide-short aspect (~990×360 in the export) so the
-                       chart fills horizontally instead of being letter-
-                       boxed via preserveAspectRatio="xMidYMid meet". */
                     width={1900}
                     compact
                   />
                 </div>
-              </div>
-              {(showDna || hasShots || _playerId != null) && (
-                <div className="bottom-card-extras">
-                  <div className="bottom-extras-left">
+                {hasSidebar && (
+                  <div className="share-sidebar-stack">
                     {showDna && (
-                      <div className="share-dna-slot">
+                      <div className="share-sidebar-block share-dna-slot">
                         <PlayerDNARadar axes={dnaData!.axes} archetype={dnaData!.archetype} />
                       </div>
                     )}
                     {hasShots && (
-                      <div className="share-spatial-panel">
+                      <div className="share-sidebar-block share-spatial-panel">
                         <SpatialSignaturePanel
                           shots={shotsToShow!}
                           width={400}
-                          height={260}
+                          height={220}
                           smoothSigma={1.4}
                         />
                       </div>
                     )}
+                    {_playerId != null && (
+                      <div className="share-sidebar-block share-sidebar-trend">
+                        <WARHistoryStrip
+                          playerId={_playerId}
+                          position={historyPosition}
+                          currentSeasonResult={warResult}
+                          compact
+                          title="3-Year WAR/82"
+                        />
+                      </div>
+                    )}
                   </div>
-                  {_playerId != null && (
-                    <div className="bottom-extras-right">
-                      <WARHistoryStrip
-                        playerId={_playerId}
-                        position={historyPosition}
-                        currentSeasonResult={warResult}
-                        compact
-                        title="3-Year WAR/82"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
             </>
           );
         })()

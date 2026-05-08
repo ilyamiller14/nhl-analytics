@@ -63,8 +63,34 @@ export async function loadContracts(): Promise<ContractsData | null> {
   }
 }
 
+function normalizeContractName(name: string): string {
+  if (!name) return '';
+  let s = name;
+  if (s.includes(',')) {
+    const parts = s.split(',').map(p => p.trim());
+    if (parts.length === 2) s = `${parts[1]} ${parts[0]}`;
+  }
+  return s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z]/g, '');
+}
+
 /**
- * Build lookup indexes for fast player queries
+ * Build lookup indexes for fast player queries.
+ *
+ * Collision policy: build-contracts.cjs's NHL search resolution
+ * historically emitted ~84 cross-name playerId collisions (e.g.
+ * Robert Thomas $8.125M and Akil Thomas $775K both got the same
+ * NHL id 8480023). Naive last-write-wins silently returned the
+ * junk imposter for a major skater's contract lookup. Mitigation:
+ * prefer the higher-cap entry on collision — the imposter is
+ * overwhelmingly an ELC/minor with a much smaller cap hit, so
+ * keeping the larger contract on tie-break is correct in the
+ * vast majority of cases. Strict name verification is also
+ * available via `getPlayerContract(id, expectedName)` when the
+ * caller has the NHL roster name.
  */
 function buildIndexes(data: ContractsData) {
   playerIdIndex = new Map();
@@ -73,15 +99,16 @@ function buildIndexes(data: ContractsData) {
   for (const [abbrev, team] of Object.entries(data.teams)) {
     for (const player of team.players) {
       if (player.playerId) {
-        // playerId may be string or number in JSON — normalize to number for lookups
         const numId = typeof player.playerId === 'string'
           ? parseInt(player.playerId, 10)
           : player.playerId;
         if (!isNaN(numId)) {
-          playerIdIndex.set(numId, { abbrev, player });
+          const existing = playerIdIndex.get(numId);
+          if (!existing || player.capHit > existing.player.capHit) {
+            playerIdIndex.set(numId, { abbrev, player });
+          }
         }
       }
-      // Index by normalized name (lowercase, no spaces)
       const normName = player.name.toLowerCase().replace(/\s+/g, '');
       playerNameIndex.set(normName, { abbrev, player });
     }
@@ -89,18 +116,36 @@ function buildIndexes(data: ContractsData) {
 }
 
 /**
- * Get a player's contract by NHL player ID
+ * Get a player's contract by NHL player ID.
+ *
+ * `expectedName` (optional, recommended): when supplied, the resolved
+ * contract entry's name must normalize-match. Mismatches fall back to
+ * a normalized name lookup so we don't return a colliding imposter's
+ * contract (see buildIndexes collision-policy comment for context).
  */
 export async function getPlayerContract(
-  playerId: number
+  playerId: number,
+  expectedName?: string,
 ): Promise<{ contract: PlayerContractEntry; teamAbbrev: string } | null> {
   const data = await loadContracts();
   if (!data || !playerIdIndex) return null;
 
   const entry = playerIdIndex.get(playerId);
-  if (!entry) return null;
-
-  return { contract: entry.player, teamAbbrev: entry.abbrev };
+  if (entry) {
+    if (!expectedName) return { contract: entry.player, teamAbbrev: entry.abbrev };
+    if (normalizeContractName(entry.player.name) === normalizeContractName(expectedName)) {
+      return { contract: entry.player, teamAbbrev: entry.abbrev };
+    }
+  }
+  if (expectedName && playerNameIndex) {
+    const norm = normalizeContractName(expectedName);
+    for (const [, val] of playerNameIndex) {
+      if (normalizeContractName(val.player.name) === norm) {
+        return { contract: val.player, teamAbbrev: val.abbrev };
+      }
+    }
+  }
+  return null;
 }
 
 /**

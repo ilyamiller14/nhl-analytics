@@ -315,7 +315,7 @@ export async function computePlayerSurplus(
 
   const { getPlayerContract, getPlayerContractByName } = await import('./contractService');
   let contractResult = playerId
-    ? await getPlayerContract(playerId)
+    ? await getPlayerContract(playerId, playerName)
     : null;
   if (!contractResult) {
     contractResult = await getPlayerContractByName(playerName);
