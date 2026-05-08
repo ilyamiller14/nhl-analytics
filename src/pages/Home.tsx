@@ -149,11 +149,11 @@ function Home() {
             <div className="feature-card">
               <h3>Advanced Stats</h3>
               <p>
-                Explore traditional and advanced metrics including goals, assists, shooting
-                percentage, points per game, and efficiency ratings.
+                WAR, RAPM, finishing residuals, and surplus value across every qualified skater.
+                Sortable league-wide leaderboards with position filters.
               </p>
-              <Link to="/trends" className="feature-link">
-                View Analytics →
+              <Link to="/advanced" className="feature-link">
+                Open Leaderboards →
               </Link>
             </div>
 
@@ -169,12 +169,12 @@ function Home() {
             </div>
 
             <div className="feature-card">
-              <h3>Historical Trends</h3>
+              <h3>League Trends</h3>
               <p>
-                Track player progression over time with season-by-season breakdowns. Visualize
-                performance trends with interactive charts.
+                Standings, league leaders, and league-wide advanced analytics across all 32 teams.
+                The pulse of the season at a glance.
               </p>
-              <Link to="/search" className="feature-link">
+              <Link to="/trends" className="feature-link">
                 Explore Trends →
               </Link>
             </div>

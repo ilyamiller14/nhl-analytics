@@ -64,8 +64,21 @@
   right: 0;
   width: 250px;
   height: 250px;
-  background: radial-gradient(circle at top right, rgba(59, 130, 246, 0.08) 0%, transparent 70%);
+  /* Tinted with the player's team accent so the chrome theme is
+     consistent — was hardcoded blue regardless of the inline
+     --team-accent set on the card root. The color-mix is wrapped
+     in a fallback so older browsers still see a visible glow. */
+  background: radial-gradient(
+    circle at top right,
+    color-mix(in srgb, var(--team-accent, #3b82f6) 18%, transparent) 0%,
+    transparent 70%
+  );
   pointer-events: none;
+}
+@supports not (background: color-mix(in srgb, red, blue)) {
+  .player-analytics-card::after {
+    background: radial-gradient(circle at top right, rgba(59, 130, 246, 0.08) 0%, transparent 70%);
+  }
 }
 
 /* ============================================================
@@ -86,11 +99,61 @@
    Header + metrics + footer keep their natural height; the bottom
    block (war-full or 2-column fallback) absorbs the remainder. */
 .player-analytics-card > .card-header-row { flex: 0 0 auto; }
+.player-analytics-card > .card-context-band { flex: 0 0 auto; }
 .player-analytics-card > .metrics-row { flex: 0 0 auto; }
 .player-analytics-card > .bottom-columns,
 .player-analytics-card > .bottom-war-full { flex: 1 1 auto; min-height: 0; }
 .player-analytics-card > .share-war-history { flex: 0 0 auto; }
 .player-analytics-card > .card-footer { flex: 0 0 auto; margin-top: auto; padding-top: 1rem; }
+
+/* Context band — single-line league framing under the hero stats.
+   Sits between the header row and metrics row. Tinted with the
+   team accent at very low opacity so it reads as part of the card
+   chrome, not a separate widget. */
+.card-context-band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  margin-top: -0.25rem;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--team-accent, #3b82f6) 8%, rgba(0, 0, 0, 0.18));
+  border: 1px solid color-mix(in srgb, var(--team-accent, #3b82f6) 22%, transparent);
+}
+@supports not (background: color-mix(in srgb, red, blue)) {
+  .card-context-band {
+    background: rgba(59, 130, 246, 0.08);
+    border-color: rgba(59, 130, 246, 0.22);
+  }
+}
+.context-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.88);
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+}
+.context-chip-emph {
+  font-weight: 700;
+  color: var(--team-accent, #60a5fa);
+}
+.context-chip-sep {
+  color: rgba(255, 255, 255, 0.4);
+  margin: 0 0.125rem;
+}
+.context-chip-warn {
+  color: rgba(252, 211, 77, 0.92);
+  background: rgba(252, 211, 77, 0.08);
+  border: 1px solid rgba(252, 211, 77, 0.22);
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
 
 .header-left {
   display: flex;
@@ -266,7 +329,7 @@
   justify-content: space-between;
   background: rgba(0, 0, 0, 0.3);
   border: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 1rem 1.25rem;
+  padding: 1rem 1rem;
   border-radius: 12px;
 }
 
@@ -274,27 +337,31 @@
   text-align: center;
   flex: 1;
   position: relative;
+  min-width: 0;
+  padding: 0 0.5rem;
 }
 
 .hero-stat:not(:last-child)::after {
   content: '';
   position: absolute;
   right: 0;
-  top: 15%;
-  height: 70%;
-  width: 1px;
-  background: rgba(255, 255, 255, 0.1);
+  top: 10%;
+  height: 80%;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.22);
 }
 
 .hero-stat-value {
   display: block;
   /* Tuned for the 1080×1080 share image — big enough to read on a
-     phone-sized chat preview after downscale. */
-  font-size: 3.25rem;
+     phone-sized chat preview after downscale, small enough that 6-char
+     values like "+$6.8M" don't crowd the cell edges. */
+  font-size: 2.75rem;
   font-weight: 800;
   color: white;
   line-height: 1;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .hero-stat-label {
@@ -310,7 +377,11 @@
 .hero-stat-sub {
   display: block;
   font-size: 0.75rem;    /* ≥12px at 1200px base */
-  color: var(--team-accent);
+  /* Lighten the team accent for contrast against the dark card background.
+     Dark team primaries (MIN green #154734, TBL blue #002868, CAR maroon
+     #6F263D) become unreadable when used directly. Mixing 55% white
+     boosts brightness while keeping the team-color identity. */
+  color: color-mix(in srgb, var(--team-accent) 45%, white);
   margin-top: 0.15rem;
   font-weight: 600;
 }
@@ -519,7 +590,7 @@
   display: flex;
   flex-direction: row;
   flex-wrap: wrap;
-  gap: 1rem;
+  gap: 1.5rem;
   align-items: stretch;
   width: 100%;
   padding: 0 0.5rem;
@@ -528,6 +599,12 @@
   height: 100%;
   overflow: visible;
 }
+/* The card always renders at a fixed 1080px internal width regardless of
+   device viewport (PlayerProfile.tsx scales the wrapper via CSS transform).
+   Viewport-width media queries here would re-flow the *captured* layout
+   based on the user's phone size — dropping the heatmap into a column
+   below the WAR chart and clipping it off the bottom of the 1080×1080
+   export. Keep the side-by-side layout unconditionally. */
 .bottom-war-full .share-war-breakdown {
   flex: 3 1 360px;
   display: flex;
@@ -560,6 +637,27 @@
 .bottom-war-full .share-spatial-panel svg {
   max-width: 100%;
   height: auto;
+}
+
+/* Share-card slot variant: DNA radar in the WAR-present layout. The
+   DNA radar SVG is intrinsically 160×160; in this wide-short slot we
+   give it more surface so the archetype label and axis values read
+   clearly at Twitter / Discord preview scales. */
+.bottom-war-full .share-dna-slot {
+  gap: 0.5rem;
+}
+.bottom-war-full .share-dna-slot .player-dna-container {
+  width: 100%;
+}
+.bottom-war-full .share-dna-slot .player-dna-container svg {
+  width: min(280px, 100%);
+  height: auto;
+  max-height: 280px;
+}
+.bottom-war-full .share-dna-slot .dna-archetype {
+  font-size: 0.95rem;
+  letter-spacing: 1.5px;
+  margin-top: 0.25rem;
 }
 
 /* Card-wide WARBreakdown tweaks — aggressive hide list because

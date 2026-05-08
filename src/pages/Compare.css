@@ -131,6 +131,31 @@
   flex-shrink: 0;
 }
 
+.selected-player-headshot-link {
+  flex-shrink: 0;
+  display: inline-flex;
+  border-radius: 50%;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.selected-player-headshot-link:hover {
+  transform: scale(1.04);
+}
+.selected-player-headshot-link:hover .selected-player-headshot {
+  box-shadow: 0 0 0 2px var(--accent-primary, #3b82f6), 0 4px 12px rgba(0, 0, 0, 0.18);
+}
+
+.selected-player-name-link {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+.selected-player-name-link:hover {
+  color: var(--accent-primary, #3b82f6);
+  text-decoration: underline;
+}
+
 .selected-player-info {
   flex: 1;
   min-width: 0;

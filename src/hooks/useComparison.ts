@@ -68,14 +68,21 @@ export const METRIC_GROUPS: MetricGroup[] = [
       { key: '_ppEff', label: 'PP Eff', description: 'PP Points per PP Goal opportunity', format: 'decimal' },
     ],
   },
+  // Flat-baseline finishing approximation: ixG_flat = shots × league SH%.
+  // This is NOT the empirical per-shot xG model used on the player profile
+  // / share card / Deep Leaderboards (which keys on shot location, type,
+  // strength, rebound/rush, score state, prev event). We expose these here
+  // as a coarse "finishing vs flat baseline" comparison; the labels say
+  // "(flat)" so a reader can't mistake them for the empirical-xG GAX
+  // shown elsewhere in the app.
   {
-    label: 'xG Analytics',
+    label: 'Finishing (flat baseline)',
     metrics: [
-      { key: '_ixG', label: 'ixG', description: 'Individual Expected Goals (shots × league SH%)', format: 'decimal' },
-      { key: '_gax', label: 'G-ixG', description: 'Goals Above Expected (finishing talent)', format: 'decimal' },
-      { key: '_ixGPerGame', label: 'ixG/GP', description: 'Individual xG per Game', format: 'decimal' },
-      { key: '_gaxPerGame', label: 'GAX/GP', description: 'Goals Above Expected per Game', format: 'decimal' },
-      { key: '_shotQuality', label: 'Finish%', description: 'Actual SH% vs League SH% (>1 = elite finisher)', format: 'decimal' },
+      { key: '_ixG', label: 'ixG (flat)', description: 'Flat-baseline ixG: shots × league SH%. Coarse approximation — empirical per-shot xG lives on the player profile.', format: 'decimal' },
+      { key: '_gax', label: 'G-ixG (flat)', description: 'Goals minus flat-baseline ixG. Approximate finishing talent vs a flat league-SH% expectation.', format: 'decimal' },
+      { key: '_ixGPerGame', label: 'ixG/GP (flat)', description: 'Flat-baseline ixG per game.', format: 'decimal' },
+      { key: '_gaxPerGame', label: 'GAX/GP (flat)', description: 'Flat-baseline GAX per game.', format: 'decimal' },
+      { key: '_shotQuality', label: 'Finish% vs lg', description: 'Actual SH% / League SH% ratio. >1 = scores at above-league finishing rate.', format: 'decimal' },
     ],
   },
 ];

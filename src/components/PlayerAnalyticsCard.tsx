@@ -94,6 +94,11 @@ interface PlayerAnalyticsCardProps {
   modelRmseDollars?: number;   // ±1σ precision on the surplus estimate
   // WAR decomposition for the right-side breakdown chart.
   warResult?: WARResult;
+  // Position-cohort league rank derived from `warResult.percentile`
+  // and the cohort size in `warTables.context`. Surfaces a
+  // "Top X of N forwards · Yth pctile" chip below the hero stats —
+  // the most readable single context line on the share card.
+  warLeagueRank?: { rank: number; of: number; percentile: number; position: 'F' | 'D' };
 }
 
 interface MetricGaugeProps {
@@ -350,6 +355,7 @@ export default function PlayerAnalyticsCard({
   // existing callers don't have to change.
   modelRmseDollars: _modelRmseDollars,
   warResult,
+  warLeagueRank,
 }: PlayerAnalyticsCardProps) {
   // Get latest rolling metrics
   const latestRolling = rollingMetrics && rollingMetrics.length > 0
@@ -548,29 +554,33 @@ export default function PlayerAnalyticsCard({
           <div className="hero-stats-row">
             <HeroStat label="PTS" value={points} sub={`${goals}G · ${assists}A`} />
             {warResult && warResult.dataComplete ? (() => {
-              // When a surplus number is displayed adjacent to WAR, show
-              // the WAR the surplus is actually computed from
-              // (WAR_market_per_82 — defense-floored variant used by
-              // surplusValueService). Otherwise show the symmetric
-              // wins-accounting WAR_per_82.
+              // ALWAYS show the symmetric WAR_per_82 as the headline.
+              // CLAUDE.md hard rule: WAR_market is the defense-clipped
+              // variant used by surplusValueService for market value
+              // estimates ONLY. It must never be the headline label
+              // — the wins-accounting framing has to stay honest.
               //
-              // Without this, a defense-negative offensive rookie like
-              // Bedard shows "WAR −0.20" next to "+$3.5M surplus" and
-              // the card reads as broken.
-              const useMarket = surplus != null;
-              const headline = useMarket
-                ? warResult.WAR_market_per_82
-                : warResult.WAR_per_82;
+              // When the two variants diverge meaningfully (i.e., the
+              // player has a deep-negative EV defense coefficient that
+              // gets clipped for market purposes — Bedard-on-Chicago
+              // pattern), surface MKT WAR/82 in the SUB-line so the
+              // adjacent surplus number isn't unexplained, but keep the
+              // hero value tied to the symmetric WAR.
+              const headline = warResult.WAR_per_82;
               const diverges = Math.abs(
                 warResult.WAR_market_per_82 - warResult.WAR_per_82
               ) > WAR_MARKET_DIVERGENCE_THRESHOLD;
-              const label = useMarket ? 'MKT WAR / 82' : 'WAR / 82';
+              const label = 'WAR / 82';
               const value = headline >= 0
                 ? `+${headline.toFixed(2)}`
                 : headline.toFixed(2);
-              const sub = useMarket && diverges
-                ? `Raw WAR: ${warResult.WAR_per_82 >= 0 ? '+' : ''}${warResult.WAR_per_82.toFixed(2)} · ${warResult.gamesPlayed} GP`
-                : `${warResult.WAR.toFixed(2)} cum · ${warResult.gamesPlayed} GP`;
+              // Avoid showing warResult.gamesPlayed in the sub — it's the
+              // WAR-table snapshot count which can lag the live NHL-API
+              // gamesPlayed shown in the rate stats and footer. Mixing two
+              // GP counts on one card reads as broken.
+              const sub = diverges && surplus != null
+                ? `MKT WAR/82: ${warResult.WAR_market_per_82 >= 0 ? '+' : ''}${warResult.WAR_market_per_82.toFixed(2)}`
+                : `${warResult.WAR.toFixed(2)} cum WAR`;
               return <HeroStat label={label} value={value} sub={sub} />;
             })() : (
               <HeroStat label="P/GP" value={ppg.toFixed(2)} sub={`${gamesPlayed} GP`} />
@@ -624,6 +634,36 @@ export default function PlayerAnalyticsCard({
           </div>
         </div>
       </div>
+
+      {/* ============================================================
+          CONTEXT BAND — single line of league framing under the hero
+          stats. Two pieces:
+            1. League rank within position cohort (when warLeagueRank
+               is provided) — turns "+2.34 WAR/82" into "Top 12 of 248
+               NHL forwards · 95th pctile" so a non-stats reader
+               immediately knows whether the headline is good.
+            2. Small-sample stamp (when warResult exists but the player
+               is below the 35-GP stabilization threshold) — discloses
+               that the WAR is not yet stabilized rather than letting
+               the card silently look like elite-tier.
+          ============================================================ */}
+      {(warLeagueRank || (warResult && warResult.gamesPlayed > 0 && warResult.gamesPlayed < 35)) && (
+        <div className="card-context-band">
+          {warLeagueRank && (
+            <span className="context-chip context-chip-rank">
+              Top {warLeagueRank.rank} of {warLeagueRank.of} NHL{' '}
+              {warLeagueRank.position === 'F' ? 'forwards' : 'defensemen'}
+              <span className="context-chip-sep"> · </span>
+              <span className="context-chip-emph">{formatOrdinal(warLeagueRank.percentile)} pctile</span>
+            </span>
+          )}
+          {warResult && warResult.gamesPlayed > 0 && warResult.gamesPlayed < 35 && (
+            <span className="context-chip context-chip-warn" title="WAR stabilizes around 35 GP per Schuckers (~1000 plays). Below that, year-over-year repeatability of the rate is noisy.">
+              Sample: {warResult.gamesPlayed} GP · WAR not yet stabilized
+            </span>
+          )}
+        </div>
+      )}
 
       {/* ============================================================
           METRICS ROW: EDGE badges + xG% badge + rate stats with gauges
@@ -720,9 +760,19 @@ export default function PlayerAnalyticsCard({
           const shotsToShow = shotEvents || analytics?.playerShots;
           const hasShots = !!(shotsToShow && shotsToShow.length > 0);
           const historyPosition: 'F' | 'D' | 'G' = warResult.position;
+          // The DNA radar + archetype label is the "what kind of
+          // player is this" headline. Previously this was only
+          // computed and rendered on the no-WAR fallback path,
+          // so the typical WAR-present share card silently dropped
+          // the most shareable element on the card. When dnaData
+          // is available we surface it next to the WAR breakdown;
+          // SpatialSignaturePanel acts as the shot-volume fallback
+          // for low-signal cases (e.g., goalies — handled by a
+          // separate card — or when skaterAverages didn't load).
+          const showDna = !!dnaData;
           return (
             <>
-              <div className={`bottom-war-full${hasShots ? '' : ' bottom-war-full-solo'}`}>
+              <div className={`bottom-war-full${hasShots || showDna ? '' : ' bottom-war-full-solo'}`}>
                 <div className="share-war-breakdown">
                   {/* WARBreakdown sizes its SVG via viewBox; we pass a
                       nominal width that the CSS overrides via the flex
@@ -738,7 +788,11 @@ export default function PlayerAnalyticsCard({
                     compact
                   />
                 </div>
-                {hasShots && (
+                {showDna ? (
+                  <div className="share-spatial-panel share-dna-slot">
+                    <PlayerDNARadar axes={dnaData!.axes} archetype={dnaData!.archetype} />
+                  </div>
+                ) : hasShots ? (
                   <div className="share-spatial-panel">
                     <SpatialSignaturePanel
                       shots={shotsToShow!}
@@ -747,7 +801,7 @@ export default function PlayerAnalyticsCard({
                       smoothSigma={1.4}
                     />
                   </div>
-                )}
+                ) : null}
               </div>
               {/* 3-year WAR history strip — flat sibling of
                   bottom-war-full so each gets its own flex allocation
@@ -912,14 +966,11 @@ export default function PlayerAnalyticsCard({
                   const shotsToShow = shotEvents || analytics?.playerShots;
                   if (!shotsToShow || shotsToShow.length === 0) return null;
                   // HockeyViz-style xG-weighted, KDE-smoothed signature panel.
-                  // Replaces the old per-shot MiniShotMap because:
-                  //  - xG weighting reads "danger generation" instead of just
-                  //    "shot volume" — a slot tip outweighs a point shot.
-                  //  - KDE smoothing makes low-sample players (2nd-3rd line
-                  //    forwards, 5/6 D) look like coherent patterns rather
-                  //    than scatter noise.
-                  // The MiniShotMap component is still on disk for the
-                  // PlayerProfile page; the share card upgraded.
+                  // xG weighting reads "danger generation" instead of just
+                  // "shot volume" — a slot tip outweighs a point shot. KDE
+                  // smoothing makes low-sample players (2nd-3rd line
+                  // forwards, 5/6 D) look like coherent patterns rather
+                  // than scatter noise.
                   return (
                     <div className="shot-map-container">
                       <SpatialSignaturePanel

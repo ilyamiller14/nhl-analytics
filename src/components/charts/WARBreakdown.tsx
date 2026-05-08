@@ -206,7 +206,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'vs replacement',
       value: c.replacementAdjust,
       color: "",
-      desc: `Replacement = 10th-%ile ${result.position} at ${s.replacementGARPerGame.toFixed(3)} GAR/game this season`,
+      desc: `Replacement = 13th F / 7th D by team-TOI cohort (Evolving-Hockey methodology); ${result.position} cohort mean ${s.replacementGARPerGame.toFixed(3)} GAR/game this season`,
       pending: false,
       sourceLabel: `league_context.skaters.${result.position}.replacementGARPerGame`,
     },
@@ -234,17 +234,23 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
   // extension on the same bar so a viewer sees at a glance "here's what
   // this player has contributed so far, and here's what extrapolating
   // that pace through a full 82-GP schedule would add." Only shown for
-  // <80 GP since full-season veterans have zero delta.
-  const SHOW_PROJECTION = result.gamesPlayed > 0 && result.gamesPlayed < 80;
+  // <80 GP since full-season veterans have zero delta. Compact (share
+  // card) mode skips the projection because there's no room for the
+  // explainer paragraph and per-row dashed ticks read as overlapping
+  // strikethroughs.
+  const SHOW_PROJECTION = !compact && result.gamesPlayed > 0 && result.gamesPlayed < 80;
   const segValuesProj = segments.map((_, i) =>
     SHOW_PROJECTION ? segValuesWin[i] * paceMult : 0);
 
+  // Axis max scales to the cumulative range (the bars ARE cumulative).
+  // Compact mode also uses cumulative — the share card hero displays
+  // the per-82 rate separately; mixing /82 axis with cumulative bars on
+  // one chart reads as broken.
   const maxAbs = Math.max(
     0.05,
     ...segValuesWin.map(v => Math.abs(v)),
     ...(SHOW_PROJECTION ? segValuesProj.map(v => Math.abs(v)) : []),
     Math.abs(result.WAR),
-    SHOW_PROJECTION ? Math.abs(result.WAR_per_82) : 0,
   );
 
   const pad = compact

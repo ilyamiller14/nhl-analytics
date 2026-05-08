@@ -110,7 +110,12 @@ function PlayerProfile() {
     if (!warTables || !rapm) return warTables?.context ?? null;
     return recomputeQuantilesWithRAPM(warTables, rapm, (row, ctx, r) => {
       const res = computeSkaterWAR(row, ctx, r);
-      return { WAR_per_82: res.WAR_per_82, position: res.position };
+      return {
+        WAR_per_82: res.WAR_per_82,
+        position: res.position,
+        components: { rawGAR: res.components.rawGAR },
+        gamesPlayed: res.gamesPlayed,
+      };
     });
   }, [warTables, rapm]);
 
@@ -160,15 +165,29 @@ function PlayerProfile() {
     return () => ro.disconnect();
   }, [activeTab, playerId, player?.playerId]);
 
+  // The WAR/RAPM/surplus pipeline always loads CURRENT-season artifacts
+  // (warTables, rapm coefficients). When viewing a player whose
+  // featuredStats season is not the current season (retired player,
+  // injured roster lock with no current games, archived view) we MUST
+  // NOT compute current-season WAR against a non-current displayed
+  // dataset — the card would show 24-25 stats with 25-26 WAR.
+  // `seasonMatchesCurrent` gates every WAR-derived UI element below.
+  const seasonMatchesCurrent = useMemo(() => {
+    const playerSeason = player?.featuredStats?.season;
+    if (!playerSeason) return false;
+    return String(playerSeason) === getCurrentSeason();
+  }, [player?.featuredStats?.season]);
+
   // Computed WAR result for the current player — used by both the deep-
   // tab breakdown and the shareable card's right column.
   const shareWarResult = useMemo(() => {
     if (!warTables || !player) return undefined;
+    if (!seasonMatchesCurrent) return undefined;
     const row = warTables.skaters[player.playerId];
     if (!row) return undefined;
     const ctx = rapmAdjustedContext ?? warTables.context;
     return computeSkaterWAR(row, ctx, rapm);
-  }, [warTables, player, rapm, rapmAdjustedContext]);
+  }, [warTables, player, rapm, rapmAdjustedContext, seasonMatchesCurrent]);
 
   // Goalie WAR result — analogous to shareWarResult but uses the
   // war-goalies artifact + computeGoalieWAR. Gated on isGoalie below
@@ -177,13 +196,32 @@ function PlayerProfile() {
   // dummies); goalies aren't in the RAPM artifact, so no rapm/context
   // adjustment is needed here — the worker-baked goalie quantiles in
   // warTables.context.goalies are already the right baseline.
+  // League rank within position cohort. Approximated from the
+  // result.percentile (which is computed against the position-cohort
+  // garPer82Quantiles) and the cohort size from warTables.context.
+  // Accurate to ±1 across the elite/middle tiers where the message
+  // matters; we hide the chip when the cohort is too small to make
+  // a "rank N of X" claim trustworthy.
+  const warLeagueRank = useMemo(() => {
+    if (!shareWarResult || !warTables) return undefined;
+    if (!shareWarResult.dataComplete) return undefined;
+    const positionKey: 'F' | 'D' = shareWarResult.position === 'D' ? 'D' : 'F';
+    const positionStats = warTables.context.skaters[positionKey];
+    if (!positionStats || !positionStats.count || positionStats.count < 50) return undefined;
+    const cohortSize = positionStats.count;
+    const pctile = Math.max(0, Math.min(100, shareWarResult.percentile));
+    const rank = Math.max(1, Math.round((100 - pctile) / 100 * cohortSize));
+    return { rank, of: cohortSize, percentile: pctile, position: positionKey };
+  }, [shareWarResult, warTables]);
+
   const shareGoalieWarResult = useMemo(() => {
     if (!warTables || !player) return undefined;
     if (player.position !== 'G') return undefined;
+    if (!seasonMatchesCurrent) return undefined;
     const row = warTables.goalies[player.playerId];
     if (!row) return undefined;
     return computeGoalieWAR(row, warTables.context);
-  }, [warTables, player]);
+  }, [warTables, player, seasonMatchesCurrent]);
 
   // Reset active tab when player changes — but respect ?tab=card so
   // the share-card "Search Another Player" widget can land directly on
@@ -318,7 +356,7 @@ function PlayerProfile() {
         // Size bump: the card's base design was 16:9 1200×675; at 1080×1080
         // there's more vertical budget, so upsize the hero elements so
         // they read clearly in a small preview thumbnail.
-        `[data-share-capture-target] .hero-stat-value{font-size:3.25rem !important;line-height:1 !important}` +
+        `[data-share-capture-target] .hero-stat-value{font-size:2.75rem !important;line-height:1 !important;white-space:nowrap !important}` +
         `[data-share-capture-target] .hero-stat-label{font-size:0.9rem !important}` +
         `[data-share-capture-target] .player-name{font-size:2.25rem !important;line-height:1.15 !important}` +
         `[data-share-capture-target] .card-header-row{gap:1.5rem !important}` +
@@ -1495,6 +1533,19 @@ function PlayerProfile() {
               {advancedAnalytics && advancedAnalytics.playerShots.length > 0 ? (
                 <>
                   {!isGoalie && (() => {
+                    // The WAR/RAPM artifacts are current-season only.
+                    // For past-season profiles (retired players,
+                    // long-injured rosters), surface a clear notice
+                    // instead of silently rendering current-season WAR.
+                    if (!seasonMatchesCurrent) {
+                      return (
+                        <div className="deep-panel">
+                          <div className="empty-state">
+                            <p>WAR breakdown is only available for the current season ({formatSeasonId(parseInt(getCurrentSeason(), 10))}). The 3-Year WAR History strip below shows this player&apos;s historical totals.</p>
+                          </div>
+                        </div>
+                      );
+                    }
                     if (!warTables) {
                       return (
                         <div className="deep-panel">
@@ -1545,14 +1596,19 @@ function PlayerProfile() {
                     />
                   </div>
 
-                  <div className="deep-panel">
-                    <RAPMImpactCard
-                      playerId={player.playerId}
-                      playerName={`${player.firstName.default} ${player.lastName.default}`}
-                      position={player.position}
-                      rapm={rapm}
-                    />
-                  </div>
+                  {/* RAPM is current-season-only — passing rapm for a
+                      past-season profile would conflate the player's
+                      displayed era with 25-26 ridge coefficients. */}
+                  {seasonMatchesCurrent && (
+                    <div className="deep-panel">
+                      <RAPMImpactCard
+                        playerId={player.playerId}
+                        playerName={`${player.firstName.default} ${player.lastName.default}`}
+                        position={player.position}
+                        rapm={rapm}
+                      />
+                    </div>
+                  )}
 
                   <div className="deep-panel">
                     <GoalsAboveExpectedCard
@@ -1733,6 +1789,7 @@ function PlayerProfile() {
                     isRFA={surplusData?.isRFA}
                     modelRmseDollars={surplusData?.modelRmseDollars}
                     warResult={shareWarResult}
+                    warLeagueRank={warLeagueRank}
                   />
                   )}
                   </div>

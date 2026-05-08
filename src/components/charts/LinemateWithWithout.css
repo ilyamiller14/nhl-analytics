@@ -43,6 +43,17 @@
   white-space: nowrap;
   font-weight: 500;
 }
+.lww-name-link {
+  text-decoration: none;
+  cursor: pointer;
+  display: block;
+  transition: color 120ms ease, text-decoration-color 120ms ease;
+}
+.lww-name-link:hover {
+  color: var(--accent-primary, #3b82f6);
+  text-decoration: underline;
+  text-decoration-color: currentColor;
+}
 .lww-num { font-variant-numeric: tabular-nums; color: var(--chart-value); text-align: right; }
 
 .lww-diff {

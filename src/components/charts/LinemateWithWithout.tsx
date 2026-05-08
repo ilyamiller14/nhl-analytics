@@ -11,6 +11,7 @@
  */
 
 import { useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import type { PlayerPairChemistry } from '../../services/chemistryAnalytics';
 import './LinemateWithWithout.css';
 
@@ -101,7 +102,13 @@ export default function LinemateWithWithout({
             r.goalsPer60 >= 1 ? 'ok' : 'cold';
           return (
             <div className="lww-row" key={r.partnerId}>
-              <span className="lww-name" title={r.partnerName}>{r.partnerName}</span>
+              <Link
+                className="lww-name lww-name-link"
+                title={`Open ${r.partnerName} profile`}
+                to={`/player/${r.partnerId}`}
+              >
+                {r.partnerName}
+              </Link>
               <span className="lww-num">{(r.togetherSeconds / 60).toFixed(1)} min</span>
               <span className="lww-diff">
                 <span className="lww-diff-track">

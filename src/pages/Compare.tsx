@@ -7,6 +7,7 @@ import type { PlayerSearchResult } from '../types/player';
 import { usePlayerStats } from '../hooks/usePlayerStats';
 import { getLeagueAverages } from '../services/leagueAveragesService';
 import { useEffect, useState, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import './Compare.css';
 
 function formatSeasonDisplay(season: number): string {
@@ -171,16 +172,25 @@ function Compare() {
                         ×
                       </button>
                       {entry.player.headshot && (
-                        <img
-                          src={entry.player.headshot}
-                          alt={`${entry.player.firstName.default} ${entry.player.lastName.default}`}
-                          className="selected-player-headshot"
-                        />
+                        <Link
+                          to={`/player/${entry.player.playerId}`}
+                          className="selected-player-headshot-link"
+                          title={`Open ${entry.player.firstName.default} ${entry.player.lastName.default} profile`}
+                        >
+                          <img
+                            src={entry.player.headshot}
+                            alt={`${entry.player.firstName.default} ${entry.player.lastName.default}`}
+                            className="selected-player-headshot"
+                          />
+                        </Link>
                       )}
                       <div className="selected-player-info">
-                        <div className="selected-player-name">
+                        <Link
+                          to={`/player/${entry.player.playerId}`}
+                          className="selected-player-name selected-player-name-link"
+                        >
                           {entry.player.firstName.default} {entry.player.lastName.default}
-                        </div>
+                        </Link>
                         <div className="selected-player-meta">
                           {entry.player.position} • {entry.player.currentTeamAbbrev || 'Free Agent'}
                         </div>
