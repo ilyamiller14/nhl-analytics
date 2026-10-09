@@ -35,6 +35,58 @@ load-bearing for several components).
 
 5. **NO NARRATIVE WAR COMPONENTS.** Clutch scoring, playoff elevation, "heart", "grit", pressure performance, EDGE intensity — every one of these fails year-over-year repeatability tests in published NHL research (McCurdy, Schuckers, Krzywicki, Evolving-Hockey). WAR stays measurable and auditable. If you want to surface those metrics, build them as a separate descriptive panel labeled "Narrative & Context", never as a WAR component.
 
+6. **ALWAYS VISUALLY VALIDATE ON MOBILE before claiming UI work is done.** Before any "done" / "deployed" / "fixed" claim on a UI change, reload the affected page in a headless Chromium at S23 mobile dimensions (360×780, DPR 3, mobile UA) and screenshot the full page — not just the element. Read the screenshot. Confirm the specific user complaint is resolved AND that no new regressions appeared (missing text, overlapping elements, clipped chrome, content that doesn't fit the share-card square, etc.). Element screenshots can hide page-level issues like fixed navs bleeding over content or content overflowing the viewport, and partial waits can miss the auto-generated PNG overlay state — do a full reload + full-page screenshot. The share card in particular must render as a single shareable square readable at Discord / Twitter thumbnail size (~360px wide). See [src/components/PlayerAnalyticsCard.css](./src/components/PlayerAnalyticsCard.css) `.card-preview` scope.
+
+---
+
+## Daily cron architecture (split as of 2026-05-15)
+
+Cloudflare scheduled events get a **30s CPU budget per invocation** (not wall-clock — real CPU). The earlier single-cron pipeline tried to do PBP + xG + WAR + DNA + EDGE + shifts in one shot. Once the season filled in (~32 × 10MB PBP blobs to parse), that exceeded the budget and the cron started failing silently — `xg_lookup_${current}` and `war_skaters_${current}` drifted out of date for **days** without any error surface, and the share-card heatmap went blank.
+
+`workers/wrangler.toml` now declares **four sequential cron triggers**, each running one bounded phase via the chunked-per-team code paths:
+
+| UTC | Phase | Code path |
+|---|---|---|
+| `0 5 * * *`  | PBP refresh (32 teams) + contracts + shift data | `cacheTeamPBP`, `cacheContractData`, `cacheTeamShifts` |
+| `30 5 * * *` | xG lookup (chunked) + spatial grid | `buildXgLookupTeam` × 32 → `finalizeXgLookup` → `buildLeagueXgGrid` |
+| `0 6 * * *`  | League / skater Attack DNA + EDGE enrichment | `buildLeagueAttackDna`, `buildLeagueSkaterAttackDna`, EDGE batch |
+| `30 6 * * *` | WAR (chunked) + 2-stage finalize | `buildWARChunkTeam` × 32 → `finalizeWARTables` → `finalizeLeagueContextOnly` |
+
+Each handler lives in `workers/src/index.ts:handleCron_*` and dispatches off `event.cron`. The cron uses the same chunked endpoints exposed for manual rebuilds (`/cached/xg-chunk`, `/cached/war-chunk`, `/cached/war-finalize-tables`, …) so cron + operator share the exact same logic. There's no separate "cron-only" WAR path that can drift from the manual one.
+
+**Health check before any release / share-card validation:**
+
+```bash
+curl -sS https://nhl-api-proxy.deepdivenhl.workers.dev/cached/cron-health?season=20252026
+```
+
+Returns a `healthy` boolean plus `ageHours` per artifact. Anything > 36h means the cron isn't keeping up — investigate before pushing UI work that depends on it.
+
+**Manual recovery** (when `cron-health` reports stale artifacts and you can't wait for the next cron):
+
+```bash
+BASE=https://nhl-api-proxy.deepdivenhl.workers.dev
+SEASON=20252026
+TEAMS=(ANA BOS BUF CGY CAR CHI COL CBJ DAL DET EDM FLA LAK MIN MTL NSH NJD NYI NYR OTT PHI PIT SJS SEA STL TBL TOR UTA VAN VGK WSH WPG)
+
+# xG
+curl -sS "$BASE/cached/xg-reset?season=$SEASON"
+for T in "${TEAMS[@]}"; do curl -sS "$BASE/cached/xg-chunk?team=$T&season=$SEASON"; done
+curl -sS "$BASE/cached/xg-finalize?season=$SEASON"
+
+# WAR (use gameLimit=15 walks with offsets 0,15,30,45,60,75,90 if a team hits CPU 1102)
+curl -sS "$BASE/cached/war-reset?season=$SEASON"
+for T in "${TEAMS[@]}"; do
+  for O in 0 15 30 45 60 75 90; do
+    curl -sS "$BASE/cached/war-chunk?team=$T&season=$SEASON&gameOffset=$O&gameLimit=15"
+  done
+done
+curl -sS "$BASE/cached/war-finalize-tables?season=$SEASON"
+curl -sS "$BASE/cached/war-finalize-context?season=$SEASON"
+```
+
+**KV write quota: 1000 puts per namespace per day.** A full league rebuild eats ~100-200 puts. Don't run prior-season backfills back-to-back in the same UTC day or you'll starve the daily cron of its KV budget (this happened on 2026-05-11 and took down the heatmap for 4 days).
+
 ---
 
 ## WAR model (v6.7, current — see HANDOFF-RAPM-ROADMAP.md "Shipped 2026-05-03" for the full v6.4 → v6.7 walk)

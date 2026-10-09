@@ -166,7 +166,12 @@ export default function GoalieWARBreakdown({
   // ~600px-tall share-card bottom slot evenly.
   const rowHeight = compact ? 56 : 50;
   const rowGap = compact ? 8 : 8;
-  const extraRows = compact ? 38 : 60;
+  // extraRows must clear: Total WAR bar (rowHeight) + ~16 gap to axis line
+  // + ~14 axis tick label height + a few px of safety. Was 38, which let
+  // the tick labels render INSIDE the Total WAR bar — visible as the
+  // "-2.94 -1.47 +0.00 +1.47 +2.94" bleed across the +2.73 bar in share
+  // captures. Mirrors the skater-chart fix at WARBreakdown.tsx:264-268.
+  const extraRows = compact ? 94 : 90;
   const height = pad.top + segments.length * (rowHeight + rowGap) + extraRows + pad.bottom;
 
   const warClass = result.WAR_per_82 > 0.5 ? 'pos' : result.WAR_per_82 < 0 ? 'neg' : 'neutral';
@@ -352,14 +357,28 @@ source: ${seg.sourceLabel}`}
                   opacity={0.9}
                 />
               )}
-              <text x={sign >= 0 ? barStartX + cumW + 6 : barStartX - 6}
-                y={y + rowHeight / 2 + (compact ? 7 : 5)}
-                textAnchor={sign >= 0 ? 'start' : 'end'}
-                fontSize={compact ? 18 : 15}
-                fill={mainColor === posColor ? '#34d399' : '#f87171'}
-                fontWeight={700}>
-                {fmt(cum)}
-              </text>
+              {(() => {
+                // Collision logic mirrors the segment rows: if the
+                // value text positioned outside the bar would clip the
+                // right pad (the +2.94 / +2.73 case visible on desktop
+                // captures), render it INSIDE the bar in dark text.
+                const valueTextWidth = 56;
+                const outsideX = sign >= 0 ? barStartX + cumW + 6 : barStartX - 6;
+                const collidesLeft = sign < 0 && (outsideX - valueTextWidth) < pad.left + 4;
+                const collidesRight = sign > 0 && (outsideX + valueTextWidth) > pad.left + plotW;
+                const inside = collidesLeft || collidesRight;
+                const insideX = sign >= 0 ? barStartX + cumW - 6 : barStartX + 6;
+                return (
+                  <text x={inside ? insideX : outsideX}
+                    y={y + rowHeight / 2 + (compact ? 7 : 5)}
+                    textAnchor={inside ? (sign >= 0 ? 'end' : 'start') : (sign >= 0 ? 'start' : 'end')}
+                    fontSize={compact ? 18 : 15}
+                    fill={inside ? '#0f172a' : (mainColor === posColor ? '#34d399' : '#f87171')}
+                    fontWeight={700}>
+                    {fmt(cum)}
+                  </text>
+                );
+              })()}
             </g>
           );
         })()}

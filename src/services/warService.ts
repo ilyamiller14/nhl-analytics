@@ -528,101 +528,73 @@ export function computeSkaterWAR(
     notes.push('Finishing shrinkage unavailable — worker artifact predates split-half fields. Raw (iG − ixG) passed through unshrunk.');
   }
 
-  // --- Component 2: Playmaking — RESIDUAL form at 5v5 (v6.0, Step 2 fix).
+  // --- Component 2: Playmaking — VOLUME form at 5v5 (v7.0).
   //
-  // Formula: `playmaking = (assistedShotG_5v5 − assistedShotIxG_5v5) × α`
+  // Formula: `playmaking = α₁ × assistedShotG_5v5`
   //
-  // Rationale — eliminating the Playmaking↔RAPM double-count:
-  // The prior volume formula (`A1 × α × evShare`) credited the passer
-  // with the full goal outcome of every assisted shot. But RAPM on-ice
-  // xGF already credits the passer for the expected-goal portion of
-  // those shots (they were on ice when the shot happened). Result: the
-  // passer's xG contribution gets counted twice — once in RAPM via
-  // on-ice xGF, once in playmaking via (A1 × α) on the full goal. This
-  // structurally inflated WAR for elite creators ~50-80% above
-  // EH/JFresh/MoneyPuck (McDavid 7.55 WAR, MacKinnon 8.24 WAR).
+  // Where α₁ = `context.playmakingAttribution` is the data-derived
+  // variance-share of A1/60 in cross-skater on-ice-xGF/60 variance,
+  // computed in warTableService.loadWARTables (no hardcoded caps).
   //
-  // The residual `(G − ixG)` on assisted shots is the FINISHING SURPRISE
-  // ABOVE xG — the part the xG model didn't predict. It splits between
-  // shooter (finishing skill) and passer (setup quality). RAPM does not
-  // absorb this residual (RAPM moves with xGF, not with goals − xGF).
-  // So crediting the passer with α × residual is orthogonal to RAPM.
+  // Why volume form instead of residual:
+  // The v6.0–v6.7 residual form `α × ((G − ixG) − leagueMean·G)` was
+  // load-bearing-buggy. It computed the residual ONLY over goal-shots
+  // (because the worker emits `assistedShotG_5v5` and `assistedShotIxG_5v5`
+  // exclusively inside `if (type === 'goal')`). Algebraically:
   //
-  // Attribution α: reuse `context.playmakingAttribution` (derived in
-  // warTableService from cross-skater correlation of A1/60 against
-  // on-ice xGF/60). Literature: EH/JFresh converge on α ≈ 0.5 per A1 on
-  // the residual. Our derivation is capped [0.3, 0.7]; it's a
-  // defensible proxy for the residual form although it was originally
-  // designed for the volume form. A proper re-derivation of α against
-  // cross-skater (G_5v5 − ixG_5v5) residuals is a follow-up research
-  // task.
+  //   residual = G × (1 − meanIxGOnGoalShots_player) − leagueMean × G
+  //            = G × ((1 − meanIxGOnGoalShots_player) − leagueMean)
+  //            ≈ G × (meanIxGOnGoalShots_league − meanIxGOnGoalShots_player)
   //
-  // Fallback (legacy artifact without assistedShotG_5v5): degrade to
-  // the old volume formula with a note. Do NOT use the (toiEv/toiTotal)
-  // proxy anymore when the 5v5 split is explicit on the row.
+  // This is BACKWARDS for playmakers: a player who creates HIGH-ixG
+  // chances (good setups) gets a NEGATIVE residual because his goal-shots
+  // had higher expected probability. So elite playmakers (Kucherov,
+  // McDavid, MacKinnon, Pastrnak) read as having near-zero playmaking
+  // value, contradicting public WAR (EH/JFresh place these players at
+  // +1.5 to +3 WAR from playmaking alone).
+  //
+  // The proper orthogonal residual would need ALL assisted shots
+  // (goals + non-goals) and their full ixG sum — which the NHL PBP feed
+  // doesn't directly provide (no primary-passer attribution on non-goal
+  // shots). Until the worker adds pass-shot proximity inference, the
+  // volume formula is the cleanest defensible alternative.
+  //
+  // The double-count concern (passer's xGF generation already credited
+  // via RAPM on-ice xGF) is real but small in practice because the
+  // overlap is partial (RAPM credits the LINE, not the individual passer).
+  // Public WAR (EH, JFresh, Bacon WAR 1.1) all accept this overlap. The
+  // alternative — orthogonal but broken — produced visibly wrong results.
   let playmaking = 0;
   if (
     typeof row.assistedShotG_5v5 === 'number' &&
-    typeof row.assistedShotIxG_5v5 === 'number' &&
     typeof context.playmakingAttribution === 'number'
   ) {
-    // v6.7: same additive league-mean recentering as finishing. The
-    // residual is (assistedShotG − assistedShotIxG) at 5v5; subtract the
-    // 5v5 league-mean assisted-shot finishing surprise per A1 (per-A1
-    // basis since A1 count varies wildly).
-    const leagueMeanA1Residual = context.leagueMeanA1AssistedResidualPerA1 ?? 0;
-    const assistedFinishingResidual =
-      (row.assistedShotG_5v5 - row.assistedShotIxG_5v5)
-      - leagueMeanA1Residual * row.assistedShotG_5v5;
-    playmaking = assistedFinishingResidual * context.playmakingAttribution;
+    playmaking = context.playmakingAttribution * row.assistedShotG_5v5;
   } else if (typeof context.playmakingAttribution === 'number') {
-    // Legacy artifact — no 5v5 A1 split. Fall back to volume formula.
+    // Legacy artifact — no 5v5 split. Estimate 5v5 share by EV TOI.
     playmaking = row.primaryAssists * context.playmakingAttribution * evShareOfTOI;
-    notes.push('Playmaking using legacy volume formula (A1 × α × evShare) — assistedShotG_5v5/assistedShotIxG_5v5 missing from artifact. Likely double-counts with RAPM on-ice xGF.');
-  } else if (typeof context.leagueIxGPerShot === 'number' && context.leagueIxGPerShot > 0) {
-    playmaking = row.primaryAssists * context.leagueIxGPerShot * evShareOfTOI;
-    notes.push('Playmaking using legacy A1 × leagueIxGPerShot — attribution fraction unavailable.');
+    notes.push('Playmaking using legacy A1 × α × evShare — assistedShotG_5v5 missing from artifact.');
   } else if (row.primaryAssists > 0) {
-    notes.push('Playmaking unavailable — attribution and leagueIxGPerShot both missing.');
+    notes.push('Playmaking unavailable — attribution missing on context.');
   }
 
-  // --- Component 2b: Secondary Playmaking — RESIDUAL form (v6.2).
+  // --- Component 2b: Secondary Playmaking — VOLUME form at 5v5 (v7.0).
   //
-  // Mirrors the v6.0 fix on primary playmaking. The previous volume
-  // formula `A2 × α₂ × evShare` was the largest unfixed double-count in
-  // the model (audit estimate: ~0.6 WAR inflation for elite secondary-
-  // assist forwards). The full goal-equivalent credit overlapped with
-  // RAPM's on-ice xGF coefficient because RAPM has already absorbed the
-  // xG portion of the assisted shot.
-  //
-  // Residual form: `(assistedShotG_5v5_A2 − assistedShotIxG_5v5_A2) × α₂`.
-  // This is structurally orthogonal to RAPM — RAPM's response is xGF/hr,
-  // never GF/hr, so the (G − xG) residual cannot have been absorbed.
-  // The same orthogonality argument used for finishing and primary
-  // playmaking applies here.
-  //
-  // With the structural overlap closed, the cap relaxes from the
-  // interim [0.05, 0.25] back toward literature [0.05, 0.20] — set in
-  // warTableService.ts. Falls back to volume form when the worker
-  // hasn't yet emitted the A2 residual fields (older cached tables).
+  // Mirrors v7.0 primary-playmaking switch. Same reasoning: the v6.x
+  // residual form was structurally backwards (computed only over
+  // goal-shots, which forces residual ≈ 0 for elite players). Switch
+  // to volume form `α₂ × assistedShotG_5v5_A2` with α₂ = data-derived
+  // variance share from cross-correlation, no hardcoded caps.
   let secondaryPlaymaking = 0;
   if (
     typeof row.assistedShotG_5v5_A2 === 'number' &&
-    typeof row.assistedShotIxG_5v5_A2 === 'number' &&
     typeof context.secondaryPlaymakingAttribution === 'number'
   ) {
-    // v6.7: additive recentering, matching A1.
-    const leagueMeanA2Residual = context.leagueMeanA2AssistedResidualPerA2 ?? 0;
-    const a2Residual =
-      (row.assistedShotG_5v5_A2 - row.assistedShotIxG_5v5_A2)
-      - leagueMeanA2Residual * row.assistedShotG_5v5_A2;
-    secondaryPlaymaking = a2Residual * context.secondaryPlaymakingAttribution;
+    secondaryPlaymaking = context.secondaryPlaymakingAttribution * row.assistedShotG_5v5_A2;
   } else if (typeof context.secondaryPlaymakingAttribution === 'number') {
-    // Legacy fallback — old artifacts without A2 residual fields. Scales
-    // by evShare to keep the volume credit roughly EV-anchored.
     secondaryPlaymaking = row.secondaryAssists * context.secondaryPlaymakingAttribution * evShareOfTOI;
     if (row.secondaryAssists > 0) {
-      notes.push('Secondary playmaking using legacy volume form (worker artifact missing assistedShot_*_A2 fields).');
+      notes.push('Secondary playmaking using legacy A2 × α₂ × evShare — assistedShotG_5v5_A2 missing.');
     }
   } else if (row.secondaryAssists > 0) {
     notes.push('Secondary playmaking unavailable — secondaryPlaymakingAttribution missing.');

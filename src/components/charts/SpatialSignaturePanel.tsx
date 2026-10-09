@@ -212,11 +212,15 @@ export default function SpatialSignaturePanel({
       //   below-league in low-traffic zone → faint blue
       const t = Math.max(-1, Math.min(1, dev / devMax));
       const fill = divergingColor(t);
-      // Coverage opacity baseline 0.20 so even faint cells render; cap
-      // at 0.95 so the rink outline / faceoff dots remain visible
-      // through the heat field.
+      // Opacity scales with coverage. Floor raised from 0.20 → 0.50 so
+      // parity cells in active zones (e.g., a defenseman's point shots
+      // matching the league rate) read as clearly-grey instead of fading
+      // into the dark card background — a fan looking at the heatmap
+      // should see "neutral activity here" not "no data here". Cap stays
+      // at 0.95 so rink outline + faceoff dots remain visible through
+      // the heat field.
       const cRatio = Math.min(1, cov / covMax);
-      const opacity = Math.min(0.95, 0.20 + cRatio * 0.75);
+      const opacity = Math.min(0.95, 0.50 + cRatio * 0.45);
       const px = gx * cellPxW;
       const py = (GRID_H - 1 - gy) * cellPxH;
       cellRects.push({ x: px, y: py, fill, opacity });
@@ -339,21 +343,27 @@ export default function SpatialSignaturePanel({
   );
 }
 
-// Diverging palette: t ∈ [-1, 1]. -1 = cool blue, 0 = white, +1 = warm red.
-// Tuned for dark backgrounds — the white midpoint reads as light grey.
+// Diverging palette: t ∈ [-1, 1]. -1 = cool blue, 0 = neutral grey-blue,
+// +1 = warm red. Midpoint is a SATURATED neutral instead of white so
+// parity cells stay visible against dark card backgrounds — pure-white
+// at low opacity blends invisibly with the navy panel and reads as
+// "no data" rather than "neutral activity".
 function divergingColor(t: number): string {
+  // Neutral midpoint: a desaturated slate (lighter than the card bg but
+  // not white). Endpoints stay at the same warm-red / cool-blue.
+  const midR = 175, midG = 185, midB = 205;
   if (t >= 0) {
-    // White → red
-    const r = 255;
-    const g = Math.round(255 - 200 * t);
-    const b = Math.round(255 - 220 * t);
+    // Mid → red. At t=1: rgb(255, 80, 80).
+    const r = Math.round(midR + (255 - midR) * t);
+    const g = Math.round(midG + (80 - midG) * t);
+    const b = Math.round(midB + (80 - midB) * t);
     return `rgb(${r},${g},${b})`;
   }
-  // White → blue
-  const r = Math.round(255 + 200 * t); // t<0 → r<255
-  const g = Math.round(255 + 110 * t);
-  const b = 255;
-  return `rgb(${Math.max(0, r)},${Math.max(0, g)},${b})`;
+  // Mid → blue. At t=-1: rgb(80, 140, 255).
+  const r = Math.round(midR + (80 - midR) * (-t));
+  const g = Math.round(midG + (140 - midG) * (-t));
+  const b = Math.round(midB + (255 - midB) * (-t));
+  return `rgb(${Math.max(0, r)},${Math.max(0, g)},${Math.max(0, b)})`;
 }
 
 // Separable 2D Gaussian smoother. σ in cell units; kernel half-width

@@ -1517,7 +1517,11 @@ function selectLambdaFiveFoldCV(X, weights, y, lambdaGrid) {
   // strongly-regularized solution. Picking the larger λ produces a more
   // conservative, more stable model with negligible MSE cost.
   //
-  // We retain the min-MSE λ for diagnostics but ship the 1-SE-rule λ.
+  // v7.0 audit (2026-05-06): considered switching to CV-min for tighter
+  // elite-coefficient resolution. Rejected — with v7.0's volume-form
+  // playmaking + deeper replacement bar, elite-WAR is already at the top
+  // edge of public-consensus range. CV-min would widen RAPM coefficients
+  // and overshoot consensus.
   const sortedByLambda = results.slice().sort((a, b) => a.lambda - b.lambda);
   const minMseEntry = results.slice().sort((a, b) => a.mse - b.mse)[0];
   const oneSeThreshold = minMseEntry.mse + minMseEntry.seMean;

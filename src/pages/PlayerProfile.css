@@ -291,10 +291,16 @@
 /* Profile Tabs */
 .profile-tabs {
   display: flex;
-  flex-wrap: wrap;
   gap: 0.25rem;
   margin-bottom: 2rem;
   border-bottom: 2px solid var(--gray-200);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.profile-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .profile-tab {
@@ -310,10 +316,11 @@
               border-color var(--transition-normal);
   border-bottom: 3px solid transparent;
   white-space: nowrap;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
   min-height: 44px;
+  flex-shrink: 0;
 }
 
 .profile-tab:hover {
@@ -662,6 +669,7 @@
     margin-bottom: 1rem;
   }
 }
+
 
 .card-actions {
   display: flex;

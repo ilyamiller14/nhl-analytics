@@ -592,6 +592,20 @@ export async function loadWARTables(): Promise<WARTables | null> {
       shotsPer60.push((s.iShotsFenwick || 0) / totalHours);
       onIceXgfPer60.push(s.onIceXGF / onIceHours);
     }
+    // v7.0 — playmakingAttribution is the variance-share of A1/60 (or A2/60)
+    // in explaining cross-skater on-ice xGF/60 variance, computed from this
+    // season's actual cross-correlations. NO HARDCODED CAPS, NO LITERATURE
+    // ANCHORS. The previous v6.x [0.5, 0.7] cap on α₁ floored elite-playmaker
+    // share to a literature-anchored 0.5 per A1; this season's correlations
+    // place it lower (~0.35) so the floor was structurally inflating playmaking
+    // credit beyond what the data supports — which actually MASKED the bug
+    // when this used the (broken) residual form. With v7.0 switching to volume
+    // form, we let the data set α directly.
+    //
+    // Interpretation: each 5v5 goal has unit value 1.0 distributed across
+    // contributors — A1 passer, A2 passer, and the shooter (whose finishing
+    // and on-ice impact go to other components). The variance-share split
+    // assigns share_A1 of every assisted goal to the A1 passer.
     let playmakingAttribution: number | undefined = undefined;
     let secondaryPlaymakingAttribution: number | undefined = undefined;
     if (a1Per60.length >= 20) {
@@ -600,23 +614,8 @@ export async function loadWARTables(): Promise<WARTables | null> {
       const corShots = pearsonR(shotsPer60, onIceXgfPer60);
       const sumAbs = Math.abs(corA1) + Math.abs(corA2) + Math.abs(corShots);
       if (sumAbs > 1e-6) {
-        const rawA1 = Math.abs(corA1) / sumAbs;
-        const rawA2 = Math.abs(corA2) / sumAbs;
-        // A1 cap for residual form (v6.1): floor at 0.50 per Evolving-Hockey /
-        // Hockey Graphs convention — each goal's (G − xG) residual is split
-        // ~50/50 between shooter (finishing) and passer (setup). Volume-formula
-        // derivation produces ~0.35 because it's correlation-weighted across
-        // all credit types; for the residual formula we want the share of the
-        // residual specifically, which the literature anchors at 0.5. Capped
-        // at 0.7 still as stability guard. Citation: Patrick Bacon WAR 1.1
-        // documentation, Hockey Graphs "Reviving RAPM" 2019.
-        playmakingAttribution = Math.max(0.50, Math.min(0.70, Math.max(rawA1, 0.50)));
-        // A2 cap [0.05, 0.20] — v6.2 with residual form (worker now emits
-        // assistedShotG_5v5_A2 / assistedShotIxG_5v5_A2). Literature
-        // anchor is 0.10–0.20 per A2 on the residual form. Floor at 0.05
-        // because the correlation derivation can produce small values for
-        // A2 in low-sample seasons; floor preserves a minimum credit.
-        secondaryPlaymakingAttribution = Math.max(0.05, Math.min(0.20, rawA2));
+        playmakingAttribution = Math.abs(corA1) / sumAbs;
+        secondaryPlaymakingAttribution = Math.abs(corA2) / sumAbs;
       }
     }
 
@@ -865,7 +864,7 @@ export async function loadWARTables(): Promise<WARTables | null> {
         ? calibratedGsaxPerGame[Math.floor(calibratedGsaxPerGame.length * 0.25)]
         : 0;
 
-    const tables: WARTables = {
+    let tables: WARTables = {
       skaters: skPayload.players,
       goalies: goPayload.players,
       context: {
@@ -892,6 +891,45 @@ export async function loadWARTables(): Promise<WARTables | null> {
       },
       loadedAt: Date.now(),
     };
+
+    // v7.0: recompute replacementGARPerGame + garPer82Quantiles using the
+    // actual per-skater WAR distribution under the v7.0 component formulas
+    // (volume playmaking, no hardcoded caps). The worker's pre-baked
+    // baseline used a proxy GAR (gax + pdiff + 0.05·onIceXGdiff +
+    // 0.005·TAdiff) — fundamentally different scale from v7.0 GAR, and
+    // its replacement bar (-0.026/GP for F) is structurally too shallow
+    // for the new pipeline. Recomputing here from the actual GAR
+    // distribution (10th percentile of rawGAR/GP) closes that mismatch.
+    //
+    // Dynamic imports avoid the warTableService → warService → warTableService
+    // static cycle. RAPM artifact loaded inline; we don't fail
+    // loadWARTables if RAPM is unavailable, just skip the override.
+    try {
+      const [{ loadRAPM }, { computeSkaterWAR }] = await Promise.all([
+        import('./rapmService'),
+        import('./warService'),
+      ]);
+      const rapm = await loadRAPM();
+      if (rapm) {
+        const adjustedContext = recomputeQuantilesWithRAPM(
+          tables,
+          rapm,
+          (row, ctx2, r) => {
+            const res = computeSkaterWAR(row, ctx2, r);
+            return {
+              WAR_per_82: res.WAR_per_82,
+              position: res.position,
+              components: { rawGAR: res.components.rawGAR },
+              gamesPlayed: res.gamesPlayed,
+            };
+          },
+        );
+        tables = { ...tables, context: adjustedContext };
+      }
+    } catch {
+      // Swallow — fall back to artifact baseline if RAPM load fails.
+    }
+
     CacheManager.set(CACHE_KEY, tables, CACHE_DURATION.ONE_DAY);
     loaded = tables;
     return tables;
@@ -924,12 +962,20 @@ export function recomputeQuantilesWithRAPM(
     row: WARSkaterRow,
     ctx: LeagueContext,
     rapm: any,
-  ) => { WAR_per_82: number; position: 'F' | 'D' | 'G' },
+  ) => {
+    WAR_per_82: number;
+    position: 'F' | 'D' | 'G';
+    components: { rawGAR: number };
+    gamesPlayed: number;
+  },
   minGP: number = 10,
 ): LeagueContext {
   if (!rapm) return tables.context;
-  const buckets: Record<string, number[]> = {
+  const garPer82Buckets: Record<string, number[]> = {
     F: [], D: [], C: [], LW: [], RW: [],
+  };
+  const rawGarPerGameBuckets: Record<'F' | 'D', number[]> = {
+    F: [], D: [],
   };
   const mgw = tables.context.marginalGoalsPerWin || 6.25;
   for (const row of Object.values(tables.skaters)) {
@@ -937,11 +983,20 @@ export function recomputeQuantilesWithRAPM(
     if (row.positionCode === 'G') continue;
     const r = computeSkaterWAR(row, tables.context, rapm);
     const garPer82 = r.WAR_per_82 * mgw;
-    if (row.positionCode === 'D') { buckets.D.push(garPer82); continue; }
-    buckets.F.push(garPer82);
-    if (row.positionCode === 'C') buckets.C.push(garPer82);
-    else if (row.positionCode === 'L') buckets.LW.push(garPer82);
-    else if (row.positionCode === 'R') buckets.RW.push(garPer82);
+    // rawGAR is the sum of all per-component goals BEFORE the replacement
+    // adjustment. We re-derive replacement from this distribution below.
+    const rawGarPerGame =
+      r.gamesPlayed > 0 ? r.components.rawGAR / r.gamesPlayed : 0;
+    if (row.positionCode === 'D') {
+      garPer82Buckets.D.push(garPer82);
+      rawGarPerGameBuckets.D.push(rawGarPerGame);
+      continue;
+    }
+    garPer82Buckets.F.push(garPer82);
+    rawGarPerGameBuckets.F.push(rawGarPerGame);
+    if (row.positionCode === 'C') garPer82Buckets.C.push(garPer82);
+    else if (row.positionCode === 'L') garPer82Buckets.LW.push(garPer82);
+    else if (row.positionCode === 'R') garPer82Buckets.RW.push(garPer82);
   }
   const percentiles = [5, 10, 25, 50, 75, 90, 95, 99];
   const quantilesFrom = (arr: number[]) => {
@@ -952,26 +1007,46 @@ export function recomputeQuantilesWithRAPM(
       value: sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * (sorted.length - 1)))],
     }));
   };
-  const patch = (key: keyof LeagueContext['skaters']) => {
-    const q = quantilesFrom(buckets[key as string]);
-    const existing = tables.context.skaters[key];
-    if (q && existing) {
-      (tables.context.skaters[key] as any) = { ...existing, garPer82Quantiles: q };
-    }
+
+  // v7.0: replacement = 10th percentile of rawGAR/GP per position.
+  // The worker's prior baseline used a TOI-based "13th-F+ by TOI" cohort
+  // mean (EH methodology) computed against a proxy GAR formula that
+  // omitted the v7.0 playmaking + RAPM components. With v7.0 adding
+  // proper EV/PP credit + correctly-volume-formed playmaking, the 13th-F+
+  // cohort actually has positive mean GAR/GP — making the EH bar
+  // structurally inappropriate for the new GAR scale. The 10th percentile
+  // of the actual per-skater rawGAR/GP distribution is the cleanest
+  // in-house alternative: fully derived from the same WAR formula, no
+  // hardcoded coefficients, no proxy.
+  const tenthPercentile = (arr: number[]): number | null => {
+    if (arr.length < 5) return null;
+    const sorted = arr.slice().sort((a, b) => a - b);
+    return sorted[Math.floor(0.10 * (sorted.length - 1))];
   };
+  const replF = tenthPercentile(rawGarPerGameBuckets.F);
+  const replD = tenthPercentile(rawGarPerGameBuckets.D);
+
   // Don't mutate — shallow-clone context + skaters.
   const next: LeagueContext = {
     ...tables.context,
     skaters: { ...tables.context.skaters },
   };
   for (const key of ['F', 'D', 'C', 'LW', 'RW'] as const) {
-    const q = quantilesFrom(buckets[key]);
+    const q = quantilesFrom(garPer82Buckets[key]);
     const existing = next.skaters[key];
-    if (q && existing) {
-      next.skaters[key] = { ...existing, garPer82Quantiles: q };
+    if (!existing) continue;
+    let patched = existing;
+    if (q) patched = { ...patched, garPer82Quantiles: q };
+    // Replacement override: F/C/LW/RW all use the F-cohort 10th-pctile;
+    // D uses the D-cohort. Per-position baselines (separate C / LW / RW
+    // replacement) would over-fit the small sub-cohorts.
+    if (key === 'D') {
+      if (replD != null) patched = { ...patched, replacementGARPerGame: replD };
+    } else if (replF != null) {
+      patched = { ...patched, replacementGARPerGame: replF };
     }
+    next.skaters[key] = patched;
   }
-  void patch;
   return next;
 }
 

@@ -254,19 +254,23 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
   );
 
   const pad = compact
-    ? { top: 14, right: 50, bottom: 18, left: 290 }
+    ? { top: 18, right: 60, bottom: 22, left: 340 }
     : { top: 24, right: 44, bottom: 34, left: 150 };
   const plotW = width - pad.left - pad.right;
   const zeroX = pad.left + plotW / 2;
   const pxPerWin = plotW / 2 / maxAbs;
-  // Compact mode is sized for the 1080×1080 share-card export. The SVG
-  // is rendered into a flex column ~580×~700; preserveAspectRatio binds
-  // on width (scale ≈ 0.91), so a viewBox font of N pixels reads as
-  // N×0.91 in the PNG and N×0.91×(390/1080) on a phone-displayed share.
-  // Fonts are sized so component labels reach ~12px effective on a 390px
-  // mobile preview. Row height tracks the bigger fonts.
-  const rowHeight = compact ? 44 : 28;
-  const rowGap = compact ? 6 : 5;
+  // Compact mode is sized for the 1080×1080 share-card export and the
+  // ~360px Discord / Twitter / iMessage thumbnail preview that pulls
+  // off it. The caller passes width=1080 (matching the card's internal
+  // width) so the SVG viewBox is 1:1 with the 1080 design — viewBox font
+  // sizes correspond ~1:1 with displayed pixels at full card size.
+  // After the 1080 → 360 thumbnail downscale (~0.31), a viewBox font of
+  // N px renders at ~0.31 N actual px. Labels here are tuned to land
+  // around 14px on the thumbnail (≥10px is the readability floor),
+  // which means ~46px in viewBox space. Row height tracks the bigger
+  // fonts so labels don't overlap adjacent bars.
+  const rowHeight = compact ? 46 : 28;
+  const rowGap = compact ? 7 : 5;
   // Compact extraRows must clear: Total WAR row (rowHeight 44) + axis
   // line gap (16) + axis tick label height (~14). At 32 the axis ticks
   // overlap the Total WAR value text — that was the "+0/66" / "0.96"
@@ -352,10 +356,13 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
         <line x1={zeroX} x2={zeroX}
           y1={pad.top} y2={pad.top + segments.length * (rowHeight + rowGap) + 54}
           stroke="rgba(148,163,184,0.5)" strokeDasharray="3 3" />
-        <text x={zeroX} y={pad.top - 8} textAnchor="middle" fontSize={compact ? 22 : 10} fill="#94a3b8">0</text>
-
-        <text x={pad.left + 8} y={pad.top - 8} textAnchor="start" fontSize={compact ? 22 : 10} fill="#f87171">← costs wins</text>
-        <text x={pad.left + plotW - 8} y={pad.top - 8} textAnchor="end" fontSize={compact ? 22 : 10} fill="#34d399">earns wins →</text>
+        {!compact && (
+          <>
+            <text x={zeroX} y={pad.top - 8} textAnchor="middle" fontSize={10} fill="#94a3b8">0</text>
+            <text x={pad.left + 8} y={pad.top - 8} textAnchor="start" fontSize={10} fill="#f87171">← costs wins</text>
+            <text x={pad.left + plotW - 8} y={pad.top - 8} textAnchor="end" fontSize={10} fill="#34d399">earns wins →</text>
+          </>
+        )}
 
         {segments.map((seg, i) => {
           const wins = segValuesWin[i];
@@ -387,7 +394,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
           return (
             <g key={seg.key}>
               <text x={pad.left - 10} y={y + rowHeight / 2 + (compact ? 7 : 4)}
-                textAnchor="end" fontSize={compact ? 34 : 12}
+                textAnchor="end" fontSize={compact ? 40 : 12}
                 fill={dim ? '#64748b' : '#cbd5f5'}>
                 {seg.label}
               </text>
@@ -458,7 +465,7 @@ source: ${seg.sourceLabel}`}
                       <text x={inside ? insideX : outsideX}
                         y={y + rowHeight / 2 + (compact ? 7 : 4)}
                         textAnchor={inside ? (sign >= 0 ? 'end' : 'start') : (sign >= 0 ? 'start' : 'end')}
-                        fontSize={compact ? 34 : 12}
+                        fontSize={compact ? 40 : 12}
                         fill={inside ? '#0f172a' : (wins > 0 ? '#34d399' : wins < 0 ? '#f87171' : '#64748b')}
                         fontWeight={600}>
                         {fmt(wins)}
@@ -493,7 +500,7 @@ source: ${seg.sourceLabel}`}
                 y1={y - 4} y2={y - 4}
                 stroke="rgba(148, 163, 184, 0.3)" />
               <text x={pad.left - 10} y={y + rowHeight / 2 + (compact ? 8 : 4)}
-                textAnchor="end" fontSize={compact ? 40 : 13} fill="#f3f4f6" fontWeight={700}>Total WAR</text>
+                textAnchor="end" fontSize={compact ? 46 : 13} fill="#f3f4f6" fontWeight={700}>Total WAR</text>
               <rect x={barStartX} y={y} width={Math.max(cumW, 1)} height={rowHeight}
                 fill={mainColor} rx={2}>
                 <title>{`Total WAR — cumulative: ${fmt(cum)} wins · 82-GP pace: ${fmt(proj)} wins`}</title>
@@ -531,7 +538,7 @@ source: ${seg.sourceLabel}`}
                   <text x={inside ? insideX : outsideX}
                     y={y + rowHeight / 2 + (compact ? 8 : 4)}
                     textAnchor={inside ? (sign >= 0 ? 'end' : 'start') : (sign >= 0 ? 'start' : 'end')}
-                    fontSize={compact ? 40 : 13}
+                    fontSize={compact ? 46 : 13}
                     fill={inside ? '#0f172a' : (mainColor === posColor ? '#34d399' : '#f87171')}
                     fontWeight={700}>
                     {fmt(cum)}
@@ -548,7 +555,7 @@ source: ${seg.sourceLabel}`}
           return (
             <g key={`tick-${i}`}>
               <line x1={x} x2={x} y1={yAxis - 6} y2={yAxis} stroke="rgba(148,163,184,0.4)" />
-              <text x={x} y={yAxis + 12} textAnchor="middle" fontSize={compact ? 22 : 10} fill="#94a3b8">
+              <text x={x} y={yAxis + 12} textAnchor="middle" fontSize={compact ? 32 : 10} fill="#94a3b8">
                 {t >= 0 ? '+' : ''}{t.toFixed(2)}
               </text>
             </g>

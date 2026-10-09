@@ -135,31 +135,38 @@
 /* Tabs */
 .team-tabs {
   display: flex;
-  gap: 0;
+  gap: 0.35rem;
   margin-bottom: var(--space-xl);
   background: white;
-  border-radius: var(--radius-md);
-  padding: var(--space-xs);
-  box-shadow: var(--shadow-sm);
+  border-radius: var(--radius-lg, 12px);
+  padding: 0.35rem;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.team-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .team-tab {
-  padding: var(--space-sm) var(--space-lg);
+  padding: 0.6rem 1.25rem;
   border: none;
   background: none;
-  font-size: 0.85rem;
-  font-weight: var(--fw-medium);
-  color: var(--gray-500);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--gray-600);
   cursor: pointer;
-  border-radius: var(--radius-md);
-  transition: background var(--transition-normal),
-              color var(--transition-normal);
-  min-height: 40px;
+  border-radius: var(--radius-md, 8px);
+  transition: all 0.2s ease;
+  min-height: 42px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
 .team-tab:hover {
@@ -170,6 +177,7 @@
 .team-tab.active {
   background: var(--primary-blue);
   color: white;
+  box-shadow: 0 2px 6px rgba(0, 48, 135, 0.25);
 }
 
 .team-tab:focus-visible {

@@ -685,23 +685,24 @@
 
 /* ============================================================
    WAR history strip (3-year sparkline grid).
-   Rendered as a direct sibling of bottom-war-full inside the card's
-   flex column. bottom-war-full claims `flex: 1` (fills); the strip
-   takes its own content height (`flex: 0 0 auto`) so the WAR
-   breakdown SVG can't overflow into the strip's space.
+   Full-width row below `.bottom-war-full` so the strip renders at
+   ~1000px × ~150px in the 1080-square design (vs the previous
+   sidebar-corner ~280×~280). Padded and outlined to read as its own
+   section. Sits on a `flex: 0 0 auto` ceiling defined at line ~106
+   so the bottom-war-full row above it can't overflow into the strip.
    ============================================================ */
 .share-war-history {
   background: rgba(15, 23, 42, 0.32);
   border: 1px solid rgba(148, 163, 184, 0.16);
-  border-radius: 8px;
-  padding: 0.55rem 0.75rem;
-  margin: 0 0.5rem;
+  border-radius: 10px;
+  padding: 0.75rem 1rem;
+  margin: 0.75rem 0.5rem 0;
   overflow: visible;
 }
 
 @media (max-width: 600px) {
   .share-war-history {
-    padding: 0.4rem 0.5rem;
+    padding: 0.5rem 0.6rem;
   }
 }
 
@@ -752,11 +753,26 @@
 }
 .bottom-war-full .share-sidebar-stack .share-spatial-panel {
   flex: 1 1 auto;
+  min-height: 0;
+  /* Hard-clip the shot heatmap inside its slot. SpatialSignaturePanel's
+     SVG has fixed width/height attributes (380×220) plus a Gaussian
+     density halo that extends past the rink rect — without
+     overflow:hidden the colored shot density "halo" bleeds visually
+     into the strip row below, especially noticeable at the 1080→360
+     thumbnail downscale where everything is densely packed. */
+  overflow: hidden;
+  position: relative;
+}
+.bottom-war-full .share-sidebar-stack .share-spatial-panel > * {
+  max-width: 100%;
+  max-height: 100%;
 }
 .bottom-war-full .share-sidebar-stack .share-spatial-panel svg {
   max-width: 100%;
   max-height: 100%;
-  height: auto;
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 .bottom-war-full .share-sidebar-stack .share-sidebar-trend {
   flex: 0 0 auto;
@@ -1113,11 +1129,16 @@
 
    The card always renders at 1080×1080 desktop layout. On narrow
    viewports the parent `.card-preview` slot scales it down via CSS
-   transform (see PlayerProfile.css). This keeps the on-page preview
-   a faithful smaller version of the downloaded share image —
-   previously the card restructured (stacked WAR + heat, hid header
-   columns) on mobile, which made preview and export look totally
-   different.
+   transform (see PlayerProfile.css). The preview always renders as a
+   single shareable square so what users see matches what gets exported
+   to Discord / Twitter / iMessage thumbnails.
+
+   Readability at small thumbnail sizes is the responsibility of the
+   1080×1080 design itself — bar labels, history-strip dots, and hero
+   stats are sized so they remain legible after a 1080 → 360 downscale
+   (~33%). Restructuring to a vertical stack on mobile (the previous
+   approach) made the preview diverge from the shared PNG and was a
+   worse UX than a faithful smaller square.
    ============================================================ */
 
 /* ============================================================

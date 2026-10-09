@@ -141,7 +141,6 @@ export default function IceChartsPanel({
             onClick={() => setActiveView('attack-dna')}
           >
             Attack DNA
-            <span className="tab-count">NEW</span>
           </button>
         )}
         {hasTurnovers && (

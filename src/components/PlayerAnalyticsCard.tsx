@@ -792,7 +792,7 @@ export default function PlayerAnalyticsCard({
                   <WARBreakdown
                     result={warResult}
                     title="Wins Above Replacement"
-                    width={1900}
+                    width={1080}
                     compact
                   />
                 </div>
@@ -813,20 +813,29 @@ export default function PlayerAnalyticsCard({
                         />
                       </div>
                     )}
-                    {_playerId != null && (
-                      <div className="share-sidebar-block share-sidebar-trend">
-                        <WARHistoryStrip
-                          playerId={_playerId}
-                          position={historyPosition}
-                          currentSeasonResult={warResult}
-                          compact
-                          title="3-Year WAR/82"
-                        />
-                      </div>
-                    )}
                   </div>
                 )}
               </div>
+              {/* 3-year WAR/82 strip: full-width row below the WAR
+                  breakdown + sidebar. Previously buried inside the right
+                  sidebar where it rendered as a ~280px-tall corner — at
+                  the 1080 → 360 thumbnail downscale that became a
+                  93×70 thumbnail (effectively invisible on Discord /
+                  Twitter / iMessage previews). Hoisting to a full-width
+                  row gives it ~1000px × ~150px in the 1080 design,
+                  which downscales to ~330×~50 — readable as 5 labeled
+                  rows at thumbnail size. */}
+              {_playerId != null && (
+                <div className="share-war-history">
+                  <WARHistoryStrip
+                    playerId={_playerId}
+                    position={historyPosition}
+                    currentSeasonResult={warResult}
+                    compact
+                    title="3-Year WAR/82"
+                  />
+                </div>
+              )}
             </>
           );
         })()

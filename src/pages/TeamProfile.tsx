@@ -10,7 +10,7 @@
  */
 
 import { useState, useEffect, useMemo } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import {
   fetchTeamData,
   fetchTeamLeaders,
@@ -45,8 +45,18 @@ import SeasonShotQualityPulse from '../components/charts/SeasonShotQualityPulse'
 import ArchetypeEfficiencyMatrix from '../components/charts/ArchetypeEfficiencyMatrix';
 import './TeamProfile.css';
 
+type TeamProfileTab = 'overview' | 'roster' | 'schedule' | 'analytics' | 'edge' | 'deep';
+
 function TeamProfile() {
   const { teamAbbrev } = useParams<{ teamAbbrev: string }>();
+  const [searchParams] = useSearchParams();
+  const initialTabFromQuery = (() => {
+    const t = searchParams.get('tab');
+    if (t === 'roster') return 'roster';
+    if (t === 'schedule') return 'schedule';
+    if (t === 'analytics' || t === 'edge' || t === 'deep') return 'analytics';
+    return 'overview' as const;
+  })();
   const [teamData, setTeamData] = useState<TeamData | null>(null);
   const [leaders, setLeaders] = useState<{
     points: TeamLeader[];
@@ -55,7 +65,8 @@ function TeamProfile() {
   } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'overview' | 'roster' | 'schedule' | 'analytics' | 'edge' | 'deep'>('overview');
+  const [activeTab, setActiveTab] = useState<TeamProfileTab>(initialTabFromQuery as TeamProfileTab);
+  const isAnalytics = activeTab === 'analytics' || activeTab === 'edge' || activeTab === 'deep';
   const [realAnalytics, setRealAnalytics] = useState<TeamShotAggregate | null>(null);
   const [shotLocations, setShotLocations] = useState<TeamShotLocations | null>(null);
   const [isLoadingRealAnalytics, setIsLoadingRealAnalytics] = useState(false);
@@ -258,49 +269,39 @@ function TeamProfile() {
       {/* Tabs */}
       <div className="team-body">
         <div className="page-container">
-          <div className="team-tabs">
+          <div className="team-tabs" role="tablist" aria-label="Team sections">
             <button
+              role="tab"
+              aria-selected={activeTab === 'overview'}
               className={`team-tab ${activeTab === 'overview' ? 'active' : ''}`}
               onClick={() => setActiveTab('overview')}
             >
-              Overview
+              📊 Overview
             </button>
             <button
+              role="tab"
+              aria-selected={activeTab === 'roster'}
               className={`team-tab ${activeTab === 'roster' ? 'active' : ''}`}
               onClick={() => setActiveTab('roster')}
             >
-              Roster
+              👥 Roster
             </button>
             <button
+              role="tab"
+              aria-selected={activeTab === 'schedule'}
               className={`team-tab ${activeTab === 'schedule' ? 'active' : ''}`}
               onClick={() => setActiveTab('schedule')}
             >
-              Schedule
+              📅 Schedule
             </button>
             <button
-              className={`team-tab ${activeTab === 'analytics' ? 'active' : ''}`}
+              role="tab"
+              aria-selected={isAnalytics}
+              className={`team-tab ${isAnalytics ? 'active' : ''}`}
               onClick={() => setActiveTab('analytics')}
             >
-              Analytics
+              ⚡ Analytics & Tracking {(isLoadingRealAnalytics || isLoadingEdge) && <span className="loading-indicator" />}
             </button>
-            <button
-              className={`team-tab ${activeTab === 'edge' ? 'active' : ''}`}
-              onClick={() => setActiveTab('edge')}
-            >
-              EDGE {isLoadingEdge && <span className="loading-indicator" />}
-            </button>
-            <button
-              className={`team-tab ${activeTab === 'deep' ? 'active' : ''}`}
-              onClick={() => setActiveTab('deep')}
-            >
-              Deep Analytics
-            </button>
-            <Link
-              to={`/attack-dna/team/${teamAbbrev}`}
-              className="team-tab"
-            >
-              Attack DNA
-            </Link>
           </div>
 
           {/* Overview Tab */}
@@ -577,158 +578,207 @@ function TeamProfile() {
             </div>
           )}
 
-          {/* Analytics Tab */}
-          {activeTab === 'analytics' && analytics && (
-            <div className="tab-content">
-              {/* Scoring - real goal counts from team stats */}
-              <section className="team-section">
-                <h2 className="section-title">Scoring</h2>
-                {isLoadingRealAnalytics ? (
-                  <div className="analytics-loading">
-                    <div className="loading-spinner small"></div>
-                    <p>Loading play-by-play data...</p>
-                  </div>
-                ) : realAnalytics && realAnalytics.gamesAnalyzed > 0 ? (
-                  <div className="analytics-stats-grid">
-                    <div className="analytics-stat-card">
-                      <span className="analytics-stat-value">{stats.goalsFor}</span>
-                      <span className="analytics-stat-label">Goals For</span>
+          {/* Analytics & Tracking Suite */}
+          {isAnalytics && (
+            <div className="tab-content team-analytics-suite">
+              {/* Scoring */}
+              {analytics && (
+                <section className="team-section">
+                  <h2 className="section-title">Scoring & Goals</h2>
+                  {isLoadingRealAnalytics ? (
+                    <div className="analytics-loading">
+                      <div className="loading-spinner small"></div>
+                      <p>Loading play-by-play data...</p>
                     </div>
-                    <div className="analytics-stat-card">
-                      <span className="analytics-stat-value">{stats.goalsAgainst}</span>
-                      <span className="analytics-stat-label">Goals Against</span>
-                    </div>
-                    <div className="analytics-stat-card highlight">
-                      <span className={`analytics-stat-value ${stats.goalDifferential >= 0 ? 'positive' : 'negative'}`}>
-                        {stats.goalDifferential >= 0 ? '+' : ''}{stats.goalDifferential}
-                      </span>
-                      <span className="analytics-stat-label">Goal Differential</span>
-                    </div>
-                    <div className="analytics-stat-card">
-                      <span className="analytics-stat-value">
-                        {(stats.goalsFor + stats.goalsAgainst) > 0
-                          ? ((stats.goalsFor / (stats.goalsFor + stats.goalsAgainst)) * 100).toFixed(1)
-                          : '0.0'}%
-                      </span>
-                      <span className="analytics-stat-label">Goals For %</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="analytics-empty">
-                    <p>Expected goals requires play-by-play data.</p>
-                    <p className="analytics-empty-detail">
-                      Play-by-play data is not yet available for this team.
-                    </p>
-                  </div>
-                )}
-              </section>
-
-              {/* Possession Metrics */}
-              <section className="team-section">
-                <h2 className="section-title">Possession Metrics</h2>
-                {isLoadingRealAnalytics ? (
-                  <div className="analytics-loading">
-                    <div className="loading-spinner small"></div>
-                    <p>Loading play-by-play data...</p>
-                  </div>
-                ) : realAnalytics && realAnalytics.gamesAnalyzed > 0 ? (
-                  <>
+                  ) : realAnalytics && realAnalytics.gamesAnalyzed > 0 ? (
                     <div className="analytics-stats-grid">
                       <div className="analytics-stat-card">
-                        <span className={`analytics-stat-value ${realAnalytics.corsiForPct >= 50 ? 'positive' : 'negative'}`}>
-                          {realAnalytics.corsiForPct}%
-                        </span>
-                        <span className="analytics-stat-label">Corsi For %</span>
-                        <span className="analytics-stat-detail">
-                          CF: {realAnalytics.corsiFor} | CA: {realAnalytics.corsiAgainst}
-                        </span>
-                        <span className="analytics-stat-detail">
-                          {realAnalytics.corsiForPerGame}/gm | {realAnalytics.corsiAgainstPerGame}/gm
-                        </span>
+                        <span className="analytics-stat-value">{stats.goalsFor}</span>
+                        <span className="analytics-stat-label">Goals For</span>
                       </div>
                       <div className="analytics-stat-card">
-                        <span className={`analytics-stat-value ${realAnalytics.fenwickForPct >= 50 ? 'positive' : 'negative'}`}>
-                          {realAnalytics.fenwickForPct}%
-                        </span>
-                        <span className="analytics-stat-label">Fenwick For %</span>
-                        <span className="analytics-stat-detail">
-                          FF: {realAnalytics.fenwickFor} | FA: {realAnalytics.fenwickAgainst}
-                        </span>
+                        <span className="analytics-stat-value">{stats.goalsAgainst}</span>
+                        <span className="analytics-stat-label">Goals Against</span>
                       </div>
-                      <div className="analytics-stat-card">
-                        <span className={`analytics-stat-value ${realAnalytics.pdo >= 100 ? 'positive' : 'negative'}`}>
-                          {realAnalytics.pdo}
+                      <div className="analytics-stat-card highlight">
+                        <span className={`analytics-stat-value ${stats.goalDifferential >= 0 ? 'positive' : 'negative'}`}>
+                          {stats.goalDifferential >= 0 ? '+' : ''}{stats.goalDifferential}
                         </span>
-                        <span className="analytics-stat-label">PDO</span>
-                        <span className="analytics-stat-detail">
-                          Sh%: {realAnalytics.shootingPct}% | Sv%: {realAnalytics.savePct}%
-                        </span>
+                        <span className="analytics-stat-label">Goal Differential</span>
                       </div>
                       <div className="analytics-stat-card">
                         <span className="analytics-stat-value">
-                          {realAnalytics.shotsForPerGame} / {realAnalytics.shotsAgainstPerGame}
+                          {(stats.goalsFor + stats.goalsAgainst) > 0
+                            ? ((stats.goalsFor / (stats.goalsFor + stats.goalsAgainst)) * 100).toFixed(1)
+                            : '0.0'}%
                         </span>
-                        <span className="analytics-stat-label">Shots For/Against per Game</span>
-                        <span className="analytics-stat-detail">
-                          Total: {realAnalytics.shotsOnGoalFor} / {realAnalytics.shotsOnGoalAgainst}
-                        </span>
+                        <span className="analytics-stat-label">Goals For %</span>
                       </div>
                     </div>
-                    <p className="analytics-note">
-                      PDO above 100 indicates positive luck (high shooting + save %). Teams typically regress toward 100.
-                    </p>
-                    <p className="analytics-note" style={{ color: '#10b981', marginTop: '8px' }}>
-                      Computed from {realAnalytics.gamesAnalyzed} games via NHL play-by-play tracking.
-                    </p>
-                  </>
-                ) : (
-                  <div className="analytics-empty">
-                    <p>Possession metrics not available.</p>
-                    <p className="analytics-empty-detail">
-                      This can happen if the team has no completed games yet, or play-by-play data is temporarily unavailable.
-                    </p>
-                  </div>
-                )}
-              </section>
+                  ) : (
+                    <div className="analytics-empty">
+                      <p>Expected goals requires play-by-play data.</p>
+                      <p className="analytics-empty-detail">
+                        Play-by-play data is not yet available for this team.
+                      </p>
+                    </div>
+                  )}
+                </section>
+              )}
 
-              {/* Special Teams */}
-              <section className="team-section">
-                <h2 className="section-title">Special Teams</h2>
-                <div className="analytics-stats-grid">
-                  <div className="analytics-stat-card">
-                    <span className="analytics-stat-value">{analytics.powerPlayPct.toFixed(1)}%</span>
-                    <span className="analytics-stat-label">Power Play %</span>
-                  </div>
-                  <div className="analytics-stat-card">
-                    <span className="analytics-stat-value">{analytics.penaltyKillPct.toFixed(1)}%</span>
-                    <span className="analytics-stat-label">Penalty Kill %</span>
-                  </div>
-                  <div className="analytics-stat-card highlight">
-                    <span className="analytics-stat-value">{analytics.specialTeamsIndex}%</span>
-                    <span className="analytics-stat-label">Special Teams Index</span>
-                  </div>
-                </div>
-              </section>
-
-              {/* Points Pace - simple linear projection of current points/game over 82 games */}
-              <section className="team-section">
-                <h2 className="section-title">Points Pace</h2>
-                {(() => {
-                  const gp = stats.gamesPlayed || 1;
-                  const pointsPace = analytics.pointsPace;
-                  const ptsPerGame = stats.points / gp;
-                  return (
-                    <div className="projection-grid">
-                      <div className="projection-card">
-                        <div className="projection-value">{pointsPace}</div>
-                        <div className="projection-label">82-Game Points Pace</div>
-                        <div className="projection-detail" style={{ fontSize: '0.8rem', color: '#6b7280', marginTop: '4px' }}>
-                          {stats.points} pts in {gp} GP • {ptsPerGame.toFixed(2)} pts/game
+              {/* Possession Metrics */}
+              {analytics && (
+                <section className="team-section">
+                  <h2 className="section-title">Possession Metrics</h2>
+                  {isLoadingRealAnalytics ? (
+                    <div className="analytics-loading">
+                      <div className="loading-spinner small"></div>
+                      <p>Loading play-by-play data...</p>
+                    </div>
+                  ) : realAnalytics && realAnalytics.gamesAnalyzed > 0 ? (
+                    <>
+                      <div className="analytics-stats-grid">
+                        <div className="analytics-stat-card">
+                          <span className={`analytics-stat-value ${realAnalytics.corsiForPct >= 50 ? 'positive' : 'negative'}`}>
+                            {realAnalytics.corsiForPct}%
+                          </span>
+                          <span className="analytics-stat-label">Corsi For %</span>
+                          <span className="analytics-stat-detail">
+                            CF: {realAnalytics.corsiFor} | CA: {realAnalytics.corsiAgainst}
+                          </span>
+                          <span className="analytics-stat-detail">
+                            {realAnalytics.corsiForPerGame}/gm | {realAnalytics.corsiAgainstPerGame}/gm
+                          </span>
+                        </div>
+                        <div className="analytics-stat-card">
+                          <span className={`analytics-stat-value ${realAnalytics.fenwickForPct >= 50 ? 'positive' : 'negative'}`}>
+                            {realAnalytics.fenwickForPct}%
+                          </span>
+                          <span className="analytics-stat-label">Fenwick For %</span>
+                          <span className="analytics-stat-detail">
+                            FF: {realAnalytics.fenwickFor} | FA: {realAnalytics.fenwickAgainst}
+                          </span>
+                        </div>
+                        <div className="analytics-stat-card">
+                          <span className={`analytics-stat-value ${realAnalytics.pdo >= 100 ? 'positive' : 'negative'}`}>
+                            {realAnalytics.pdo}
+                          </span>
+                          <span className="analytics-stat-label">PDO</span>
+                          <span className="analytics-stat-detail">
+                            Sh%: {realAnalytics.shootingPct}% | Sv%: {realAnalytics.savePct}%
+                          </span>
+                        </div>
+                        <div className="analytics-stat-card">
+                          <span className="analytics-stat-value">
+                            {realAnalytics.shotsForPerGame} / {realAnalytics.shotsAgainstPerGame}
+                          </span>
+                          <span className="analytics-stat-label">Shots For/Against per Game</span>
+                          <span className="analytics-stat-detail">
+                            Total: {realAnalytics.shotsOnGoalFor} / {realAnalytics.shotsOnGoalAgainst}
+                          </span>
                         </div>
                       </div>
+                      <p className="analytics-note">
+                        PDO above 100 indicates positive luck (high shooting + save %). Teams typically regress toward 100.
+                      </p>
+                      <p className="analytics-note" style={{ color: '#10b981', marginTop: '8px' }}>
+                        Computed from {realAnalytics.gamesAnalyzed} games via NHL play-by-play tracking.
+                      </p>
+                    </>
+                  ) : (
+                    <div className="analytics-empty">
+                      <p>Possession metrics not available.</p>
+                      <p className="analytics-empty-detail">
+                        This can happen if the team has no completed games yet, or play-by-play data is temporarily unavailable.
+                      </p>
                     </div>
-                  );
-                })()}
+                  )}
+                </section>
+              )}
+
+              {/* Special Teams & Pace */}
+              {analytics && (
+                <>
+                  <section className="team-section">
+                    <h2 className="section-title">Special Teams</h2>
+                    <div className="analytics-stats-grid">
+                      <div className="analytics-stat-card">
+                        <span className="analytics-stat-value">{analytics.powerPlayPct.toFixed(1)}%</span>
+                        <span className="analytics-stat-label">Power Play %</span>
+                      </div>
+                      <div className="analytics-stat-card">
+                        <span className="analytics-stat-value">{analytics.penaltyKillPct.toFixed(1)}%</span>
+                        <span className="analytics-stat-label">Penalty Kill %</span>
+                      </div>
+                      <div className="analytics-stat-card highlight">
+                        <span className="analytics-stat-value">{analytics.specialTeamsIndex}%</span>
+                        <span className="analytics-stat-label">Special Teams Index</span>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section className="team-section">
+                    <h2 className="section-title">Points Pace</h2>
+                    {(() => {
+                      const gp = stats.gamesPlayed || 1;
+                      const pointsPace = analytics.pointsPace;
+                      const ptsPerGame = stats.points / gp;
+                      return (
+                        <div className="projection-grid">
+                          <div className="projection-card">
+                            <div className="projection-value">{pointsPace}</div>
+                            <div className="projection-label">82-Game Points Pace</div>
+                            <div className="projection-detail" style={{ fontSize: '0.8rem', color: '#6b7280', marginTop: '4px' }}>
+                              {stats.points} pts in {gp} GP • {ptsPerGame.toFixed(2)} pts/game
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </section>
+                </>
+              )}
+
+              {/* Deep Analytics & Shot Quality */}
+              <section className="team-section deep-analytics">
+                <h2 className="section-title">Deep Analytics & Shot Quality</h2>
+                <p className="section-description">
+                  Analytics-desk views — finishing leaderboard, score-state shot quality, and play archetype efficiency from recent game play-by-play.
+                </p>
+
+                {shotLocations && shotLocations.shotsFor.length > 0 && (
+                  <div className="deep-panel">
+                    <SeasonShotQualityPulse
+                      title="Season Shot Quality Pulse"
+                      shots={shotLocations.shotsFor}
+                    />
+                  </div>
+                )}
+
+                {shotLocations && shotLocations.sequences.length > 0 && (
+                  <div className="deep-panel">
+                    <ArchetypeEfficiencyMatrix
+                      title="Play Archetype Mix & Conversion"
+                      sequences={shotLocations.sequences}
+                    />
+                  </div>
+                )}
+
+                {shotLocations && shotLocations.shotsFor.length > 0 && (
+                  <div className="deep-panel">
+                    <GoalsAboveExpectedLeaderboard
+                      title={`Finishing Leaderboard — Last ${shotLocations.gamesAnalyzed} Games`}
+                      shots={shotLocations.shotsFor}
+                      nameLookup={rosterNameLookup}
+                    />
+                  </div>
+                )}
+
+                {!shotLocations && (
+                  <div className="empty-state">
+                    <p>Deep analytics require shot data. Still loading or unavailable for this team.</p>
+                  </div>
+                )}
               </section>
 
               {/* Team Shot Maps */}
@@ -778,292 +828,261 @@ function TeamProfile() {
                   </div>
                 </section>
               )}
-            </div>
-          )}
 
-          {/* EDGE Tab */}
-          {activeTab === 'edge' && (
-            <div className="tab-content">
-              {isLoadingEdge && (
-                <div className="analytics-loading">
-                  <div className="loading-spinner small"></div>
-                  <p>Loading EDGE tracking data...</p>
-                </div>
-              )}
+              {/* NHL EDGE Player Tracking */}
+              <section className="team-section">
+                <h2 className="section-title">NHL EDGE Tracking</h2>
+                {isLoadingEdge && (
+                  <div className="analytics-loading">
+                    <div className="loading-spinner small"></div>
+                    <p>Loading EDGE tracking data...</p>
+                  </div>
+                )}
 
-              {!isLoadingEdge && !edgeData && (
-                <div className="analytics-empty">
-                  <p>EDGE tracking data is not available for this team.</p>
-                  <p className="analytics-empty-detail">
-                    EDGE data requires the 2023-24 season onwards.
-                  </p>
-                </div>
-              )}
+                {!isLoadingEdge && !edgeData && (
+                  <div className="analytics-empty">
+                    <p>EDGE tracking data is not available for this team.</p>
+                    <p className="analytics-empty-detail">
+                      EDGE data requires the 2023-24 season onwards.
+                    </p>
+                  </div>
+                )}
 
-              {!isLoadingEdge && edgeData && (
-                <>
-                  {/* Team Zone Time */}
-                  {edgeData.zoneTime && (() => {
-                    const allZone = edgeData.zoneTime.zoneTimeDetails?.find(z => z.strengthCode === 'all');
-                    if (!allZone) return null;
-                    const zoneChartData = {
-                      offensiveZoneTime: 0,
-                      defensiveZoneTime: 0,
-                      neutralZoneTime: 0,
-                      totalZoneTime: 0,
-                      offensiveZonePct: (allZone.offensiveZonePctg || 0) * 100,
-                      defensiveZonePct: (allZone.defensiveZonePctg || 0) * 100,
-                      neutralZonePct: (allZone.neutralZonePctg || 0) * 100,
-                      offensiveZoneTimePerGame: 0,
-                      defensiveZoneTimePerGame: 0,
-                      neutralZoneTimePerGame: 0,
-                    };
-                    return (
-                      <section className="team-section">
-                        <ZoneTimeChart
-                          zoneData={zoneChartData as any}
-                          playerName={info.teamName}
-                          isTeam={true}
-                        />
-                        {/* Zone Time Rankings */}
-                        <div className="analytics-stats-grid" style={{ marginTop: '1rem' }}>
-                          <div className="analytics-stat-card">
-                            <span className="analytics-stat-value">{(allZone.offensiveZonePctg * 100).toFixed(1)}%</span>
-                            <span className="analytics-stat-label">OZ Time %</span>
-                            <span className="analytics-stat-detail">Rank: {allZone.offensiveZoneRank}/32</span>
-                          </div>
-                          <div className="analytics-stat-card">
-                            <span className="analytics-stat-value">{(allZone.defensiveZonePctg * 100).toFixed(1)}%</span>
-                            <span className="analytics-stat-label">DZ Time %</span>
-                            <span className="analytics-stat-detail">Rank: {allZone.defensiveZoneRank}/32</span>
-                          </div>
-                          <div className="analytics-stat-card">
-                            <span className="analytics-stat-value">{(allZone.neutralZonePctg * 100).toFixed(1)}%</span>
-                            <span className="analytics-stat-label">NZ Time %</span>
-                            <span className="analytics-stat-detail">Rank: {allZone.neutralZoneRank}/32</span>
-                          </div>
-                        </div>
-                        {edgeData.zoneTime.shotDifferential && (
+                {!isLoadingEdge && edgeData && (
+                  <>
+                    {/* Team Zone Time */}
+                    {edgeData.zoneTime && (() => {
+                      const allZone = edgeData.zoneTime.zoneTimeDetails?.find(z => z.strengthCode === 'all');
+                      if (!allZone) return null;
+                      const zoneChartData = {
+                        offensiveZoneTime: 0,
+                        defensiveZoneTime: 0,
+                        neutralZoneTime: 0,
+                        totalZoneTime: 0,
+                        offensiveZonePct: (allZone.offensiveZonePctg || 0) * 100,
+                        defensiveZonePct: (allZone.defensiveZonePctg || 0) * 100,
+                        neutralZonePct: (allZone.neutralZonePctg || 0) * 100,
+                        offensiveZoneTimePerGame: 0,
+                        defensiveZoneTimePerGame: 0,
+                        neutralZoneTimePerGame: 0,
+                      };
+                      return (
+                        <div style={{ marginBottom: '2rem' }}>
+                          <ZoneTimeChart
+                            zoneData={zoneChartData as any}
+                            playerName={info.teamName}
+                            isTeam={true}
+                          />
                           <div className="analytics-stats-grid" style={{ marginTop: '1rem' }}>
                             <div className="analytics-stat-card">
-                              <span className={`analytics-stat-value ${edgeData.zoneTime.shotDifferential.shotAttemptDifferential >= 0 ? 'positive' : 'negative'}`}>
-                                {edgeData.zoneTime.shotDifferential.shotAttemptDifferential >= 0 ? '+' : ''}
-                                {edgeData.zoneTime.shotDifferential.shotAttemptDifferential.toFixed(1)}
-                              </span>
-                              <span className="analytics-stat-label">Shot Attempt Diff/Game</span>
-                              <span className="analytics-stat-detail">Rank: {edgeData.zoneTime.shotDifferential.shotAttemptDifferentialRank}/32</span>
+                              <span className="analytics-stat-value">{(allZone.offensiveZonePctg * 100).toFixed(1)}%</span>
+                              <span className="analytics-stat-label">OZ Time %</span>
+                              <span className="analytics-stat-detail">Rank: {allZone.offensiveZoneRank}/32</span>
                             </div>
                             <div className="analytics-stat-card">
-                              <span className={`analytics-stat-value ${edgeData.zoneTime.shotDifferential.sogDifferential >= 0 ? 'positive' : 'negative'}`}>
-                                {edgeData.zoneTime.shotDifferential.sogDifferential >= 0 ? '+' : ''}
-                                {edgeData.zoneTime.shotDifferential.sogDifferential.toFixed(1)}
-                              </span>
-                              <span className="analytics-stat-label">SOG Diff/Game</span>
-                              <span className="analytics-stat-detail">Rank: {edgeData.zoneTime.shotDifferential.sogDifferentialRank}/32</span>
+                              <span className="analytics-stat-value">{(allZone.defensiveZonePctg * 100).toFixed(1)}%</span>
+                              <span className="analytics-stat-label">DZ Time %</span>
+                              <span className="analytics-stat-detail">Rank: {allZone.defensiveZoneRank}/32</span>
+                            </div>
+                            <div className="analytics-stat-card">
+                              <span className="analytics-stat-value">{(allZone.neutralZonePctg * 100).toFixed(1)}%</span>
+                              <span className="analytics-stat-label">NZ Time %</span>
+                              <span className="analytics-stat-detail">Rank: {allZone.neutralZoneRank}/32</span>
                             </div>
                           </div>
-                        )}
-                      </section>
-                    );
-                  })()}
-
-                  {/* Team Shot Speed */}
-                  {edgeData.shotSpeed?.shotSpeedDetails && (() => {
-                    const allPos = edgeData.shotSpeed.shotSpeedDetails.find(s => s.position === 'all');
-                    const dPos = edgeData.shotSpeed.shotSpeedDetails.find(s => s.position === 'D');
-                    const fPos = edgeData.shotSpeed.shotSpeedDetails.find(s => s.position === 'F');
-                    if (!allPos) return null;
-                    return (
-                      <section className="team-section">
-                        <h2 className="section-title">Shot Speed</h2>
-                        <div className="analytics-stats-grid">
-                          <div className="analytics-stat-card highlight">
-                            <span className="analytics-stat-value">{allPos.topShotSpeed.imperial.toFixed(1)} mph</span>
-                            <span className="analytics-stat-label">Hardest Shot</span>
-                            <span className="analytics-stat-detail">Rank: {allPos.topShotSpeed.rank}/32 (Avg: {allPos.topShotSpeed.leagueAvg.imperial.toFixed(1)})</span>
-                          </div>
-                          <div className="analytics-stat-card">
-                            <span className="analytics-stat-value">{allPos.avgShotSpeed.imperial.toFixed(1)} mph</span>
-                            <span className="analytics-stat-label">Avg Shot Speed</span>
-                            <span className="analytics-stat-detail">Rank: {allPos.avgShotSpeed.rank}/32</span>
-                          </div>
-                          <div className="analytics-stat-card">
-                            <span className="analytics-stat-value">{(allPos.shotAttempts90To100?.value ?? 0) + (allPos.shotAttemptsOver100?.value ?? 0)}</span>
-                            <span className="analytics-stat-label">Shots 90+ mph</span>
-                            <span className="analytics-stat-detail">Rank: {allPos.shotAttempts90To100.rank}/32</span>
-                          </div>
+                          {edgeData.zoneTime.shotDifferential && (
+                            <div className="analytics-stats-grid" style={{ marginTop: '1rem' }}>
+                              <div className="analytics-stat-card">
+                                <span className={`analytics-stat-value ${edgeData.zoneTime.shotDifferential.shotAttemptDifferential >= 0 ? 'positive' : 'negative'}`}>
+                                  {edgeData.zoneTime.shotDifferential.shotAttemptDifferential >= 0 ? '+' : ''}
+                                  {edgeData.zoneTime.shotDifferential.shotAttemptDifferential.toFixed(1)}
+                                </span>
+                                <span className="analytics-stat-label">Shot Attempt Diff/Game</span>
+                                <span className="analytics-stat-detail">Rank: {edgeData.zoneTime.shotDifferential.shotAttemptDifferentialRank}/32</span>
+                              </div>
+                              <div className="analytics-stat-card">
+                                <span className={`analytics-stat-value ${edgeData.zoneTime.shotDifferential.sogDifferential >= 0 ? 'positive' : 'negative'}`}>
+                                  {edgeData.zoneTime.shotDifferential.sogDifferential >= 0 ? '+' : ''}
+                                  {edgeData.zoneTime.shotDifferential.sogDifferential.toFixed(1)}
+                                </span>
+                                <span className="analytics-stat-label">SOG Diff/Game</span>
+                                <span className="analytics-stat-detail">Rank: {edgeData.zoneTime.shotDifferential.sogDifferentialRank}/32</span>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        {/* By Position */}
-                        {(dPos || fPos) && (
-                          <div className="analytics-stats-grid" style={{ marginTop: '1rem' }}>
-                            {fPos && (
-                              <div className="analytics-stat-card">
-                                <span className="analytics-stat-value">{fPos.avgShotSpeed.imperial.toFixed(1)} mph</span>
-                                <span className="analytics-stat-label">Forwards Avg</span>
-                                <span className="analytics-stat-detail">Rank: {fPos.avgShotSpeed.rank}/32</span>
-                              </div>
-                            )}
-                            {dPos && (
-                              <div className="analytics-stat-card">
-                                <span className="analytics-stat-value">{dPos.avgShotSpeed.imperial.toFixed(1)} mph</span>
-                                <span className="analytics-stat-label">Defensemen Avg</span>
-                                <span className="analytics-stat-detail">Rank: {dPos.avgShotSpeed.rank}/32</span>
-                              </div>
-                            )}
+                      );
+                    })()}
+
+                    {/* Team Shot Speed */}
+                    {edgeData.shotSpeed?.shotSpeedDetails && (() => {
+                      const allPos = edgeData.shotSpeed.shotSpeedDetails.find(s => s.position === 'all');
+                      const dPos = edgeData.shotSpeed.shotSpeedDetails.find(s => s.position === 'D');
+                      const fPos = edgeData.shotSpeed.shotSpeedDetails.find(s => s.position === 'F');
+                      if (!allPos) return null;
+                      return (
+                        <div style={{ marginBottom: '2rem' }}>
+                          <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--gray-900)', marginBottom: '1rem' }}>Shot Speed</h3>
+                          <div className="analytics-stats-grid">
+                            <div className="analytics-stat-card highlight">
+                              <span className="analytics-stat-value">{allPos.topShotSpeed.imperial.toFixed(1)} mph</span>
+                              <span className="analytics-stat-label">Hardest Shot</span>
+                              <span className="analytics-stat-detail">Rank: {allPos.topShotSpeed.rank}/32 (Avg: {allPos.topShotSpeed.leagueAvg.imperial.toFixed(1)})</span>
+                            </div>
+                            <div className="analytics-stat-card">
+                              <span className="analytics-stat-value">{allPos.avgShotSpeed.imperial.toFixed(1)} mph</span>
+                              <span className="analytics-stat-label">Avg Shot Speed</span>
+                              <span className="analytics-stat-detail">Rank: {allPos.avgShotSpeed.rank}/32</span>
+                            </div>
+                            <div className="analytics-stat-card">
+                              <span className="analytics-stat-value">{(allPos.shotAttempts90To100?.value ?? 0) + (allPos.shotAttemptsOver100?.value ?? 0)}</span>
+                              <span className="analytics-stat-label">Shots 90+ mph</span>
+                              <span className="analytics-stat-detail">Rank: {allPos.shotAttempts90To100.rank}/32</span>
+                            </div>
                           </div>
-                        )}
-                        {/* Hardest Shots Table */}
-                        {edgeData.shotSpeed.hardestShots.length > 0 && (
-                          <div style={{ marginTop: '1.5rem' }}>
-                            <h3 style={{ fontSize: '1rem', fontWeight: 600, color: '#374151', marginBottom: '0.75rem' }}>Hardest Shots</h3>
-                            <div style={{ overflowX: 'auto' }}>
-                              <table className="edge-mini-table">
-                                <thead>
-                                  <tr>
-                                    <th>Player</th>
-                                    <th>Speed</th>
-                                    <th>Date</th>
-                                    <th>Game</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {edgeData.shotSpeed.hardestShots.slice(0, 5).map((shot, idx) => (
-                                    <tr key={idx}>
-                                      <td>{shot.player ? `${shot.player.firstName.default} ${shot.player.lastName.default}` : '-'}</td>
-                                      <td style={{ fontWeight: 700 }}>{shot.shotSpeed.imperial.toFixed(1)} mph</td>
-                                      <td>{new Date(shot.gameDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
-                                      <td>{shot.awayTeam.abbrev} @ {shot.homeTeam.abbrev}</td>
+                          {(dPos || fPos) && (
+                            <div className="analytics-stats-grid" style={{ marginTop: '1rem' }}>
+                              {fPos && (
+                                <div className="analytics-stat-card">
+                                  <span className="analytics-stat-value">{fPos.avgShotSpeed.imperial.toFixed(1)} mph</span>
+                                  <span className="analytics-stat-label">Forwards Avg</span>
+                                  <span className="analytics-stat-detail">Rank: {fPos.avgShotSpeed.rank}/32</span>
+                                </div>
+                              )}
+                              {dPos && (
+                                <div className="analytics-stat-card">
+                                  <span className="analytics-stat-value">{dPos.avgShotSpeed.imperial.toFixed(1)} mph</span>
+                                  <span className="analytics-stat-label">Defensemen Avg</span>
+                                  <span className="analytics-stat-detail">Rank: {dPos.avgShotSpeed.rank}/32</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {edgeData.shotSpeed.hardestShots.length > 0 && (
+                            <div style={{ marginTop: '1.5rem' }}>
+                              <h4 style={{ fontSize: '1rem', fontWeight: 600, color: '#374151', marginBottom: '0.75rem' }}>Hardest Shots</h4>
+                              <div style={{ overflowX: 'auto' }}>
+                                <table className="edge-mini-table">
+                                  <thead>
+                                    <tr>
+                                      <th>Player</th>
+                                      <th>Speed</th>
+                                      <th>Date</th>
+                                      <th>Game</th>
                                     </tr>
-                                  ))}
-                                </tbody>
-                              </table>
+                                  </thead>
+                                  <tbody>
+                                    {edgeData.shotSpeed.hardestShots.slice(0, 5).map((shot, idx) => (
+                                      <tr key={idx}>
+                                        <td>{shot.player ? `${shot.player.firstName.default} ${shot.player.lastName.default}` : '-'}</td>
+                                        <td style={{ fontWeight: 700 }}>{shot.shotSpeed.imperial.toFixed(1)} mph</td>
+                                        <td>{new Date(shot.gameDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
+                                        <td>{shot.awayTeam.abbrev} @ {shot.homeTeam.abbrev}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
                             </div>
-                          </div>
-                        )}
-                      </section>
-                    );
-                  })()}
+                          )}
+                        </div>
+                      );
+                    })()}
 
-                  {/* Team Shot Locations */}
-                  {edgeData.shotLocation?.shotLocationTotals && (() => {
-                    const totals = edgeData.shotLocation.shotLocationTotals.filter(t => t.position === 'all');
-                    if (totals.length === 0) return null;
-                    return (
-                      <section className="team-section">
-                        <h2 className="section-title">Shot Locations (EDGE)</h2>
+                    {/* Team Shot Locations */}
+                    {edgeData.shotLocation?.shotLocationTotals && (() => {
+                      const totals = edgeData.shotLocation.shotLocationTotals.filter(t => t.position === 'all');
+                      if (totals.length === 0) return null;
+                      return (
+                        <div style={{ marginBottom: '2rem' }}>
+                          <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--gray-900)', marginBottom: '1rem' }}>Shot Locations (EDGE)</h3>
+                          <div style={{ overflowX: 'auto' }}>
+                            <table className="edge-mini-table">
+                              <thead>
+                                <tr>
+                                  <th>Location</th>
+                                  <th>SOG</th>
+                                  <th>Rank</th>
+                                  <th>Goals</th>
+                                  <th>Sh%</th>
+                                  <th>Lg Avg Sh%</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {totals.map((loc, idx) => (
+                                  <tr key={idx}>
+                                    <td style={{ fontWeight: 500 }}>{loc.locationCode === 'all' ? 'All' : loc.locationCode === 'high' ? 'High Danger' : loc.locationCode === 'mid' ? 'Mid Range' : 'Long Range'}</td>
+                                    <td>{loc.sog}</td>
+                                    <td>{loc.sogRank}/32</td>
+                                    <td>{loc.goals}</td>
+                                    <td style={{ fontWeight: loc.shootingPctg > loc.shootingPctgLeagueAvg ? 600 : 400, color: loc.shootingPctg > loc.shootingPctgLeagueAvg ? '#10b981' : '#6b7280' }}>
+                                      {(loc.shootingPctg * 100).toFixed(1)}%
+                                    </td>
+                                    <td style={{ color: '#9ca3af' }}>{(loc.shootingPctgLeagueAvg * 100).toFixed(1)}%</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Team Distance Trend */}
+                    {edgeData.distance?.skatingDistanceLast10 && edgeData.distance.skatingDistanceLast10.length > 0 && (
+                      <div style={{ marginBottom: '1.5rem' }}>
+                        <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--gray-900)', marginBottom: '1rem' }}>Team Distance (Last 10 Games)</h3>
                         <div style={{ overflowX: 'auto' }}>
                           <table className="edge-mini-table">
                             <thead>
                               <tr>
-                                <th>Location</th>
-                                <th>SOG</th>
-                                <th>Rank</th>
-                                <th>Goals</th>
-                                <th>Sh%</th>
-                                <th>Lg Avg Sh%</th>
+                                <th>Date</th>
+                                <th>Distance</th>
+                                <th>TOI</th>
+                                <th>Game</th>
                               </tr>
                             </thead>
                             <tbody>
-                              {totals.map((loc, idx) => (
-                                <tr key={idx}>
-                                  <td style={{ fontWeight: 500 }}>{loc.locationCode === 'all' ? 'All' : loc.locationCode === 'high' ? 'High Danger' : loc.locationCode === 'mid' ? 'Mid Range' : 'Long Range'}</td>
-                                  <td>{loc.sog}</td>
-                                  <td>{loc.sogRank}/32</td>
-                                  <td>{loc.goals}</td>
-                                  <td style={{ fontWeight: loc.shootingPctg > loc.shootingPctgLeagueAvg ? 600 : 400, color: loc.shootingPctg > loc.shootingPctgLeagueAvg ? '#10b981' : '#6b7280' }}>
-                                    {(loc.shootingPctg * 100).toFixed(1)}%
-                                  </td>
-                                  <td style={{ color: '#9ca3af' }}>{(loc.shootingPctgLeagueAvg * 100).toFixed(1)}%</td>
-                                </tr>
-                              ))}
+                              {[...edgeData.distance.skatingDistanceLast10]
+                                .sort((a, b) => new Date(b.gameDate).getTime() - new Date(a.gameDate).getTime())
+                                .slice(0, 10)
+                                .map((game, idx) => (
+                                  <tr key={idx}>
+                                    <td>{new Date(game.gameDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
+                                    <td style={{ fontWeight: 600 }}>{game.distanceSkatedAll.imperial.toFixed(1)} mi</td>
+                                    <td>{Math.round(game.toiAll / 60)} min</td>
+                                    <td>{game.awayTeam.commonName.default} @ {game.homeTeam.commonName.default}</td>
+                                  </tr>
+                                ))}
                             </tbody>
                           </table>
                         </div>
-                      </section>
-                    );
-                  })()}
-
-                  {/* Team Distance Trend */}
-                  {edgeData.distance?.skatingDistanceLast10 && edgeData.distance.skatingDistanceLast10.length > 0 && (
-                    <section className="team-section">
-                      <h2 className="section-title">Team Distance (Last 10 Games)</h2>
-                      <div style={{ overflowX: 'auto' }}>
-                        <table className="edge-mini-table">
-                          <thead>
-                            <tr>
-                              <th>Date</th>
-                              <th>Distance</th>
-                              <th>TOI</th>
-                              <th>Game</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {[...edgeData.distance.skatingDistanceLast10]
-                              .sort((a, b) => new Date(b.gameDate).getTime() - new Date(a.gameDate).getTime())
-                              .slice(0, 10)
-                              .map((game, idx) => (
-                                <tr key={idx}>
-                                  <td>{new Date(game.gameDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</td>
-                                  <td style={{ fontWeight: 600 }}>{game.distanceSkatedAll.imperial.toFixed(1)} mi</td>
-                                  <td>{Math.round(game.toiAll / 60)} min</td>
-                                  <td>{game.awayTeam.commonName.default} @ {game.homeTeam.commonName.default}</td>
-                                </tr>
-                              ))}
-                          </tbody>
-                        </table>
                       </div>
-                    </section>
-                  )}
+                    )}
 
-                  <p className="analytics-note" style={{ marginTop: '1.5rem', color: '#10b981' }}>
-                    Data from NHL EDGE player tracking system
+                    <p className="analytics-note" style={{ color: '#10b981' }}>
+                      Data from NHL EDGE player tracking system
+                    </p>
+                  </>
+                )}
+              </section>
+
+              {/* Attack DNA Studio Callout Banner */}
+              <div style={{ marginTop: '2rem', padding: '1.25rem 1.5rem', background: '#1e293b', borderRadius: '12px', border: '1px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+                <div>
+                  <h4 style={{ margin: '0 0 0.25rem 0', fontSize: '1.05rem', color: '#f8fafc' }}>Team Attack DNA Studio</h4>
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: '#94a3b8' }}>
+                    Interactive team shot heatmaps, danger-zone profiles, and attack pattern breakdowns.
                   </p>
-                </>
-              )}
-            </div>
-          )}
-
-          {/* Deep Analytics Tab — team-level residuals, finishing leaderboard, score-state table */}
-          {activeTab === 'deep' && (
-            <div className="team-tab-content deep-analytics">
-              <h2 className="section-title">Deep Analytics</h2>
-              <p className="section-description">
-                Analytics-desk views — finishing leaderboard, score-state shot quality, and xG residual maps for and against. All computed from recent game play-by-play.
-              </p>
-
-              {shotLocations && shotLocations.shotsFor.length > 0 && (
-                <div className="deep-panel">
-                  <SeasonShotQualityPulse
-                    title="Season Shot Quality Pulse"
-                    shots={shotLocations.shotsFor}
-                  />
                 </div>
-              )}
-
-              {shotLocations && shotLocations.sequences.length > 0 && (
-                <div className="deep-panel">
-                  <ArchetypeEfficiencyMatrix
-                    title="Play archetype mix & conversion"
-                    sequences={shotLocations.sequences}
-                  />
-                </div>
-              )}
-
-              {shotLocations && shotLocations.shotsFor.length > 0 && (
-                <div className="deep-panel">
-                  <GoalsAboveExpectedLeaderboard
-                    title={`Finishing leaderboard — last ${shotLocations.gamesAnalyzed} games`}
-                    shots={shotLocations.shotsFor}
-                    nameLookup={rosterNameLookup}
-                  />
-                </div>
-              )}
-
-              {!shotLocations && (
-                <div className="empty-state">
-                  <p>Deep analytics require shot data. Still loading or unavailable for this team.</p>
-                </div>
-              )}
+                <Link
+                  to={`/attack-dna/team/${teamAbbrev}`}
+                  className="btn btn-primary"
+                  style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 1.2rem', borderRadius: '8px', fontWeight: 600 }}
+                >
+                  Open Team Attack DNA Studio →
+                </Link>
+              </div>
             </div>
           )}
 

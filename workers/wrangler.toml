@@ -13,10 +13,33 @@ routes = [
   { pattern = "api.deepdivenhl.com/*", zone_name = "deepdivenhl.com" }
 ]
 
-# Daily cache warming + analytics pre-computation at midnight EST (5:00 UTC)
-# Processes all 32 teams: PBP + shifts + chemistry + line combos + special teams
+# Daily cache warming + analytics pre-computation, split across multiple
+# sequential cron triggers so each invocation stays under Cloudflare's
+# 30s CPU budget for scheduled events.
+#
+# Pipeline (Cloudflare caps crons at 5 per worker):
+#   5:00 UTC  PBP refresh (32 teams) + contracts + shifts
+#   5:30 UTC  xG lookup (chunked per-team) + spatial grid
+#   6:00 UTC  Attack DNA distributions + EDGE enrichment
+#   6:30 UTC  WAR reset + teams 1-16 (chunked per-team)
+#   7:00 UTC  WAR teams 17-32 + finalize-tables + finalize-context
+#
+# 16 teams per WAR cron leaves margin under the 30s CPU ceiling:
+# per-team chunk runs ~1.5-2s (per-game KV reads + play iteration +
+# per-team shots write), so 16×~1.5s + partial read/write ≈ 24-27s.
+# The previous single-cron pipeline (one-shot buildWAR / buildXgLookup
+# parsing all 32 teams in one go) silently exceeded budget and left
+# `xg_lookup_${current}` / `war_skaters_${current}` stale for days.
+#
+# Dispatcher: handleScheduled() in workers/src/index.ts branches on
+# event.cron. Health check: GET /cached/cron-health.
 [triggers]
-crons = ["0 5 * * *"]
+crons = [
+  "0 5 * * *",
+  "30 5 * * *",
+  "0 6 * * *",
+  "30 6 * * *",
+]
 
 # KV namespace for persistent play-by-play cache
 [[kv_namespaces]]

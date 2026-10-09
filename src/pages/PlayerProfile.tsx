@@ -80,18 +80,26 @@ function PlayerProfile() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { addPlayer } = useComparison();
-  // Initial tab respects ?tab=card so deep links + cross-player nav
-  // from the share-card "Search Another Player" widget land directly
-  // on the card view. Without this, navigate(`/player/${id}`) followed
-  // by setActiveTab on the OLD component does nothing — the new
-  // component mounts with the default ('stats').
+  // Consolidated tab resolution with backward-compatible aliases:
+  // 'stats' | 'overview' -> 'overview'
+  // 'deep' | 'advanced' | 'analytics' -> 'advanced'
+  // 'charts' -> 'charts', 'edge' -> 'edge', 'card' -> 'card'
   const initialTabFromQuery = (() => {
     const t = searchParams.get('tab');
-    if (t === 'card' || t === 'stats' || t === 'charts' || t === 'analytics'
-        || t === 'advanced' || t === 'edge' || t === 'deep') return t;
-    return 'stats' as const;
+    if (t === 'card') return 'card';
+    if (t === 'charts') return 'charts';
+    if (t === 'edge') return 'edge';
+    if (t === 'deep' || t === 'advanced' || t === 'analytics') return 'advanced';
+    return 'overview' as const;
   })();
-  const [activeTab, setActiveTab] = useState<'stats' | 'charts' | 'analytics' | 'advanced' | 'edge' | 'deep' | 'card'>(initialTabFromQuery);
+  type ProfileTab = 'overview' | 'charts' | 'advanced' | 'edge' | 'card' | 'stats' | 'deep' | 'analytics';
+  const [activeTab, setActiveTab] = useState<ProfileTab>(initialTabFromQuery as ProfileTab);
+
+  const isOverview = activeTab === 'overview' || activeTab === 'stats';
+  const isCharts = activeTab === 'charts';
+  const isAdvanced = activeTab === 'advanced' || activeTab === 'deep' || activeTab === 'analytics';
+  const isEdge = activeTab === 'edge';
+  const isCard = activeTab === 'card';
   const [isSharing, setIsSharing] = useState(false);
   // Cached PNG dataURL from the most-recent successful share/download.
   // Surfaces as an <img> below the action buttons so mobile users can
@@ -229,12 +237,11 @@ function PlayerProfile() {
   // to 'stats' killed the initial-state fix that read the query param.
   useEffect(() => {
     const t = searchParams.get('tab');
-    if (t === 'card' || t === 'stats' || t === 'charts' || t === 'analytics'
-        || t === 'advanced' || t === 'edge' || t === 'deep') {
-      setActiveTab(t);
-    } else {
-      setActiveTab('stats');
-    }
+    if (t === 'card') setActiveTab('card');
+    else if (t === 'charts') setActiveTab('charts');
+    else if (t === 'edge') setActiveTab('edge');
+    else if (t === 'deep' || t === 'advanced' || t === 'analytics') setActiveTab('advanced');
+    else setActiveTab('overview');
   }, [playerId, searchParams]);
 
 
@@ -340,19 +347,32 @@ function PlayerProfile() {
         // (container) / 240px (svg) to protect the 16:9 layout. In 1:1
         // square mode those caps leave the lower half empty — lift the
         // ceilings so the WAR chart scales to fill.
-        `[data-share-capture-target] .bottom-war-full{max-height:none !important;height:100% !important;align-items:stretch !important;overflow:visible !important}` +
-        `[data-share-capture-target] .bottom-war-full .share-war-breakdown{height:100% !important}` +
+        // bottom-war-full no longer fills the entire bottom of the card —
+        // the 3-year WAR strip lives as a sibling row below it. Cap
+        // bottom-war-full at ~520px (leaves ~180px for the strip row plus
+        // footer + padding) so the WAR breakdown bars + sidebar render at
+        // their tuned aspect without growing to fill space the strip
+        // claims.
+        `[data-share-capture-target] .bottom-war-full{max-height:340px !important;height:340px !important;align-items:stretch !important;overflow:hidden !important;flex:0 0 340px !important}` +
+        `[data-share-capture-target] .bottom-war-full .share-war-breakdown{height:100% !important;flex:3 1 600px !important}` +
         `[data-share-capture-target] .bottom-war-full .share-war-breakdown .war-break{height:100% !important}` +
         `[data-share-capture-target] .share-war-breakdown svg{max-height:none !important;height:100% !important;width:100% !important}` +
-        // Capture-only flex reallocation: give the WAR breakdown ~70% of
-        // the bottom row and cap the heatmap at ~30%. The default 3:2
-        // flex (PlayerAnalyticsCard.css:531-560) collapses the breakdown
-        // to ~594px in the 990px-wide capture target, which makes the
-        // SVG (viewBox width 1900) scale down so far that the bar labels
-        // render at ~8 actual px in the PNG. 700/280 split keeps the
-        // labels readable while still showing the heatmap clearly.
-        `[data-share-capture-target] .bottom-war-full .share-war-breakdown{flex:7 1 600px !important}` +
-        `[data-share-capture-target] .bottom-war-full .share-spatial-panel{flex:3 1 240px !important;max-width:320px !important}` +
+        // Sidebar gets a fixed ~320px width, holds DNA radar + shot
+        // heatmap. Heatmap is capped so it can't stretch vertically when
+        // bottom-war-full has spare room.
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack{flex:0 0 320px !important;width:320px !important;max-width:320px !important;height:100% !important;overflow:hidden !important;gap:0.5rem !important}` +
+        // DNA radar needs ~200px vertical so its axis labels (Scoring on
+        // top, Two-Way on bottom, both positioned at viewBox edge) clear
+        // the SVG bounds. At <180px the top "Scoring" label clips off
+        // when the sidebar-stack's overflow:hidden cuts at the slot
+        // boundary. Fixed allocation; heatmap takes whatever remains.
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-dna-slot{flex:0 0 200px !important;height:200px !important;min-height:200px !important;overflow:visible !important}` +
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-dna-slot .player-dna-container svg{width:auto !important;height:140px !important;max-height:140px !important;overflow:visible !important}` +
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-spatial-panel{flex:1 1 auto !important;max-height:none !important;overflow:hidden !important}` +
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-spatial-panel svg{width:100% !important;height:100% !important;max-height:100% !important;display:block !important}` +
+        // 3-year WAR strip row — fixed height under bottom-war-full,
+        // above the footer.
+        `[data-share-capture-target] .share-war-history{flex:0 0 auto !important;margin-top:0.75rem !important;padding:0.75rem 1rem !important}` +
         // Size bump: the card's base design was 16:9 1200×675; at 1080×1080
         // there's more vertical budget, so upsize the hero elements so
         // they read clearly in a small preview thumbnail.
@@ -577,14 +597,14 @@ function PlayerProfile() {
     player?.featuredStats?.season?.toString() || getCurrentSeason()
   );
 
-  // Linemate WOWY — loaded lazily when the Deep tab is first opened.
+  // Linemate WOWY — loaded lazily when the Advanced tab is opened.
   const {
     result: linemateChemistry,
     isLoading: linemateLoading,
   } = usePlayerLinemateChemistry(
-    activeTab === 'deep' && player?.playerId ? player.playerId : null,
-    activeTab === 'deep' && player?.currentTeamId ? player.currentTeamId : null,
-    activeTab === 'deep' && player?.currentTeamAbbrev ? player.currentTeamAbbrev : null,
+    isAdvanced && player?.playerId ? player.playerId : null,
+    isAdvanced && player?.currentTeamId ? player.currentTeamId : null,
+    isAdvanced && player?.currentTeamAbbrev ? player.currentTeamAbbrev : null,
     player?.featuredStats?.season?.toString() || getCurrentSeason()
   );
 
@@ -605,7 +625,7 @@ function PlayerProfile() {
   // would be locked to the no-shots snapshot from the first run).
   const currentShotCount = advancedAnalytics?.playerShots?.length ?? 0;
   useEffect(() => {
-    if (activeTab !== 'card') return;
+    if (!isCard) return;
     if (!player) return;
     if (isSharing) return;
     if (lastCapturedShotCountRef.current === currentShotCount) return;
@@ -618,7 +638,7 @@ function PlayerProfile() {
       handleShare(true).catch(() => { /* silent — user can still click */ });
     }, settle);
     return () => clearTimeout(t);
-  }, [activeTab, player, currentShotCount, isSharing, handleShare]);
+  }, [isCard, player, currentShotCount, isSharing, handleShare]);
 
   // Fetch EDGE tracking data
   const {
@@ -891,76 +911,52 @@ function PlayerProfile() {
 
       <div className="profile-body">
         <div className="page-container">
-          {/* Tabs */}
+          {/* Streamlined Profile Tabs */}
           <div className="profile-tabs" role="tablist" aria-label="Player profile sections">
             <button
               role="tab"
-              aria-selected={activeTab === 'stats'}
-              className={`profile-tab ${activeTab === 'stats' ? 'active' : ''}`}
-              onClick={() => setActiveTab('stats')}
+              aria-selected={isOverview}
+              className={`profile-tab ${isOverview ? 'active' : ''}`}
+              onClick={() => setActiveTab('overview')}
             >
-              Statistics
+              <span className="tab-icon">📊</span> Overview
             </button>
             <button
               role="tab"
-              aria-selected={activeTab === 'charts'}
-              className={`profile-tab ${activeTab === 'charts' ? 'active' : ''}`}
+              aria-selected={isCharts}
+              className={`profile-tab ${isCharts ? 'active' : ''}`}
               onClick={() => setActiveTab('charts')}
             >
-              Ice Charts {gameDataLoading && <span className="loading-indicator" />}
+              <span className="tab-icon">🎯</span> Shot & Ice Charts {gameDataLoading && <span className="loading-indicator" />}
             </button>
             <button
               role="tab"
-              aria-selected={activeTab === 'analytics'}
-              className={`profile-tab ${activeTab === 'analytics' ? 'active' : ''}`}
-              onClick={() => setActiveTab('analytics')}
-            >
-              Analytics
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'advanced'}
-              className={`profile-tab ${activeTab === 'advanced' ? 'active' : ''}`}
+              aria-selected={isAdvanced}
+              className={`profile-tab ${isAdvanced ? 'active' : ''}`}
               onClick={() => setActiveTab('advanced')}
             >
-              Advanced {analyticsLoading && <span className="loading-indicator" />}
+              <span className="tab-icon">⚡</span> Advanced & WAR {analyticsLoading && <span className="loading-indicator" />}
             </button>
             <button
               role="tab"
-              aria-selected={activeTab === 'edge'}
-              className={`profile-tab ${activeTab === 'edge' ? 'active' : ''}`}
+              aria-selected={isEdge}
+              className={`profile-tab ${isEdge ? 'active' : ''}`}
               onClick={() => setActiveTab('edge')}
             >
-              EDGE Tracking {edgeLoading && <span className="loading-indicator" />}
+              <span className="tab-icon">🚀</span> EDGE Tracking {edgeLoading && <span className="loading-indicator" />}
             </button>
             <button
               role="tab"
-              aria-selected={activeTab === 'deep'}
-              className={`profile-tab ${activeTab === 'deep' ? 'active' : ''}`}
-              onClick={() => setActiveTab('deep')}
-            >
-              Deep Analytics
-            </button>
-            <button
-              role="tab"
-              aria-selected={activeTab === 'card'}
-              className={`profile-tab ${activeTab === 'card' ? 'active' : ''}`}
+              aria-selected={isCard}
+              className={`profile-tab ${isCard ? 'active' : ''}`}
               onClick={() => setActiveTab('card')}
             >
-              Share Card
+              <span className="tab-icon">🎴</span> Share Card
             </button>
-            {!isGoalie && (
-              <Link
-                to={`/attack-dna/player/${playerId}`}
-                className="profile-tab"
-              >
-                Attack DNA
-              </Link>
-            )}
           </div>
 
-          {/* Stats Tab */}
-          {activeTab === 'stats' && (
+          {/* Overview Tab */}
+          {isOverview && (
             <>
               {currentSeasonStats && (
                 <section className="stats-section">
@@ -1156,6 +1152,24 @@ function PlayerProfile() {
                 </>
               )}
 
+              {/* Quick Share Card Callout Banner */}
+              <div className="profile-share-callout">
+                <div className="share-callout-text">
+                  <span className="share-callout-badge">SOCIAL READY</span>
+                  <h3 className="share-callout-title">Shareable Player Analytics Card</h3>
+                  <p className="share-callout-desc">
+                    Ready-to-post 1080×1080 graphic with speed percentiles, WAR impacts, and luck index.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('card')}
+                  className="share-callout-btn"
+                >
+                  Open Share Card Studio →
+                </button>
+              </div>
+
               {/* Career Stats */}
               {careerStats && (
                 <section className="stats-section">
@@ -1282,7 +1296,7 @@ function PlayerProfile() {
           )}
 
           {/* Ice Charts Tab - Advanced Visualizations */}
-          {activeTab === 'charts' && (
+          {isCharts && (
             <section className="stats-section">
               <IceChartsPanel
                 shots={advancedShots}
@@ -1293,104 +1307,248 @@ function PlayerProfile() {
                 gamesAnalyzed={gameData?.gamesProcessed || 0}
                 isLoading={gameDataLoading}
               />
-            </section>
-          )}
-
-          {/* Analytics Charts Tab */}
-          {activeTab === 'analytics' && isGoalie && (
-            <section className="stats-section">
-              <div className="empty-state">
-                <h3 className="empty-state-title">Goalie Analytics</h3>
-                <p className="empty-state-message">
-                  On-ice analytics (Corsi, Fenwick, xG) are designed for skaters. Goalie-specific advanced analytics are not yet available.
-                </p>
+              <div style={{ marginTop: '2rem', padding: '1.25rem 1.5rem', background: '#1e293b', borderRadius: '12px', border: '1px solid #334155', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '1rem' }}>
+                <div>
+                  <h4 style={{ margin: '0 0 0.25rem 0', fontSize: '1.05rem', color: '#f8fafc' }}>Attack DNA Studio</h4>
+                  <p style={{ margin: 0, fontSize: '0.85rem', color: '#94a3b8' }}>
+                    Interactive shooting profile, danger-zone maps, and finishing percentiles across the NHL.
+                  </p>
+                </div>
+                <Link
+                  to={`/attack-dna?player=${player.playerId}`}
+                  className="btn btn-primary"
+                  style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '0.5rem', padding: '0.6rem 1.2rem', borderRadius: '8px', fontWeight: 600 }}
+                >
+                  Open in Attack DNA Studio →
+                </Link>
               </div>
             </section>
           )}
-          {activeTab === 'analytics' && !isGoalie && !currentSeasonStats && (
-            <section className="stats-section" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
-              <p style={{ color: '#6b7280' }}>No current season stats available for analytics.</p>
-            </section>
-          )}
-          {activeTab === 'analytics' && !isGoalie && currentSeasonStats && (
-            <section className="stats-section">
-              <AdvancedAnalyticsTable
-                goals={currentSeasonStats.goals}
-                assists={currentSeasonStats.assists}
-                points={currentSeasonStats.points}
-                shots={currentSeasonStats.shots || 0}
-                plusMinus={currentSeasonStats.plusMinus || 0}
-                toiMinutes={(typeof avgToi === 'string' && avgToi.includes(':')
-                  ? parseFloat(avgToi.split(':')[0]) + parseFloat(avgToi.split(':')[1]) / 60
-                  : 0) * currentSeasonStats.gamesPlayed}
-                gamesPlayed={currentSeasonStats.gamesPlayed}
-                position={player.position}
-                playerName={`${player.firstName.default} ${player.lastName.default}`}
-                realShotsFor={gameData?.shotsFor || []}
-                realShotsAgainst={gameData?.shotsAgainst || []}
-                gamesAnalyzed={gameData?.gamesProcessed || 0}
-              />
-            </section>
-          )}
 
-          {/* Advanced Analytics Tab */}
-          {activeTab === 'advanced' && (
-            <section className="stats-section">
-              {analyticsLoading && (
-                <div className="loading">
-                  <div className="loading-spinner"></div>
-                  <p>Calculating advanced analytics from play-by-play data...</p>
+          {/* Advanced & WAR Tab - Unified Analytics Desk */}
+          {isAdvanced && (
+            <div className="advanced-tab-suite">
+              {/* Section 1: Wins Above Replacement & Value Impact */}
+              <section className="stats-section deep-analytics">
+                <h2 className="section-title">Wins Above Replacement & Value</h2>
+                <p className="section-description">
+                  Isolate-impact modeling (WAR, GAR, and RAPM) evaluating even-strength, special teams, and finishing contributions against replacement level.
+                </p>
+
+                {!isGoalie && (() => {
+                  if (!seasonMatchesCurrent) {
+                    return (
+                      <div className="deep-panel">
+                        <div className="empty-state">
+                          <p>WAR breakdown is only available for the current season ({formatSeasonId(parseInt(getCurrentSeason(), 10))}). The 3-Year WAR History strip below shows this player&apos;s historical totals.</p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  if (!warTables) {
+                    return (
+                      <div className="deep-panel">
+                        <div className="loading" style={{ padding: '1rem 0' }}>
+                          <div className="loading-spinner"></div>
+                          <p>Loading season-wide WAR tables from worker…</p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  const row = warTables.skaters[player.playerId];
+                  if (!row) {
+                    return (
+                      <div className="deep-panel">
+                        <div className="empty-state">
+                          <p>No WAR data for this player yet — likely hasn&apos;t played the 5-game minimum for league inclusion.</p>
+                        </div>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="deep-panel">
+                      <WARBreakdown
+                        title="Wins Above Replacement"
+                        playerName={`${player.firstName.default} ${player.lastName.default}`}
+                        result={computeSkaterWAR(row, rapmAdjustedContext ?? warTables.context, rapm)}
+                      />
+                    </div>
+                  );
+                })()}
+
+                {/* 3-Year WAR History Strip */}
+                <div className="deep-panel">
+                  <WARHistoryStrip
+                    playerId={player.playerId}
+                    position={
+                      isGoalie
+                        ? 'G'
+                        : (player.position === 'D' ? 'D' : 'F')
+                    }
+                    currentSeasonResult={
+                      isGoalie ? shareGoalieWarResult : shareWarResult
+                    }
+                    title="3-Year WAR History"
+                  />
                 </div>
-              )}
 
-              {analyticsError && (
-                <div className="error">
-                  <h3 className="error-title">Error Loading Advanced Analytics</h3>
-                  <p className="error-message">{analyticsError.message}</p>
-                </div>
-              )}
+                {/* Regularized Adjusted Plus-Minus (RAPM) */}
+                {seasonMatchesCurrent && !isGoalie && (
+                  <div className="deep-panel">
+                    <RAPMImpactCard
+                      playerId={player.playerId}
+                      playerName={`${player.firstName.default} ${player.lastName.default}`}
+                      position={player.position}
+                      rapm={rapm}
+                    />
+                  </div>
+                )}
+              </section>
 
-              {!analyticsLoading && !analyticsError && advancedAnalytics && (
-                <AdvancedAnalyticsDashboard
-                  analytics={advancedAnalytics}
-                  playerName={`${player.firstName.default} ${player.lastName.default}`}
-                />
-              )}
-
-              {!analyticsLoading && !analyticsError && !advancedAnalytics && (
-                <div className="empty-state">
-                  <h3 className="empty-state-title">No Analytics Available</h3>
-                  <p className="empty-state-message">
-                    Advanced analytics data is not available for this player in the current season.
+              {/* Section 2: Finishing Quality & Trajectory */}
+              {advancedAnalytics && advancedAnalytics.playerShots.length > 0 && (
+                <section className="stats-section deep-analytics">
+                  <h2 className="section-title">Finishing Quality & Form Trajectory</h2>
+                  <p className="section-description">
+                    Surfaces streak shape, directional strengths, and finishing talent compared against expected goals.
                   </p>
-                </div>
+
+                  <div className="deep-panel">
+                    <GoalsAboveExpectedCard
+                      title="Finishing Summary (Goals Above Expected)"
+                      shots={advancedAnalytics.playerShots}
+                    />
+                  </div>
+
+                  <div className="deep-panel">
+                    <RollingFinishingTrajectory
+                      title="Cumulative Finishing Trajectory"
+                      shots={advancedAnalytics.playerShots}
+                    />
+                  </div>
+
+                  <div className="deep-panel">
+                    <HotColdZoneRadial
+                      title="Hot/Cold Zones — Directional Shooting Talent"
+                      shots={advancedAnalytics.playerShots}
+                    />
+                  </div>
+
+                  {/* xG Flow Chart */}
+                  {rollingData.length > 0 && (
+                    <div style={{ marginTop: '2rem' }}>
+                      <XGFlowChart
+                        data={rollingData}
+                        playerName={`${player.firstName.default} ${player.lastName.default}`}
+                      />
+                    </div>
+                  )}
+
+                  {/* Rolling Analytics Time Series */}
+                  {rollingData.length > 0 && (
+                    <div style={{ marginTop: '2rem' }}>
+                      <RollingAnalyticsChart
+                        data={rollingData}
+                        windowSize={10}
+                        playerName={`${player.firstName.default} ${player.lastName.default}`}
+                      />
+                    </div>
+                  )}
+                </section>
               )}
 
-              {/* xG Flow Chart - Cumulative Expected Goals */}
-              {rollingData.length > 0 && (
-                <div style={{ marginTop: '2rem' }}>
-                  <XGFlowChart
-                    data={rollingData}
-                    playerName={`${player.firstName.default} ${player.lastName.default}`}
-                  />
-                </div>
-              )}
+              {/* Section 3: On-Ice Possession & Micro Dashboard */}
+              <section className="stats-section">
+                <h2 className="section-title">On-Ice Possession & Micro Stats</h2>
+                <p className="section-description">
+                  Shot share, expected goal rates, and on-ice possession metrics relative to team baselines.
+                </p>
 
-              {/* Rolling Analytics Time Series */}
-              {rollingData.length > 0 && (
-                <div style={{ marginTop: '2rem' }}>
-                  <RollingAnalyticsChart
-                    data={rollingData}
-                    windowSize={10}
+                {analyticsLoading && (
+                  <div className="loading">
+                    <div className="loading-spinner"></div>
+                    <p>Calculating advanced analytics from play-by-play data...</p>
+                  </div>
+                )}
+
+                {analyticsError && (
+                  <div className="error">
+                    <h3 className="error-title">Error Loading Advanced Analytics</h3>
+                    <p className="error-message">{analyticsError.message}</p>
+                  </div>
+                )}
+
+                {!analyticsLoading && !analyticsError && advancedAnalytics && (
+                  <AdvancedAnalyticsDashboard
+                    analytics={advancedAnalytics}
                     playerName={`${player.firstName.default} ${player.lastName.default}`}
                   />
-                </div>
+                )}
+
+                {!analyticsLoading && !analyticsError && isGoalie && (
+                  <div className="empty-state">
+                    <h3 className="empty-state-title">Goalie On-Ice Analytics</h3>
+                    <p className="empty-state-message">
+                      On-ice possession analytics (Corsi, Fenwick, xG) are tracked for skaters. Goalie-specific save percentages by danger zone and WAR are shown above.
+                    </p>
+                  </div>
+                )}
+
+                {!analyticsLoading && !analyticsError && !isGoalie && currentSeasonStats && (
+                  <div style={{ marginTop: '2rem' }}>
+                    <AdvancedAnalyticsTable
+                      goals={currentSeasonStats.goals}
+                      assists={currentSeasonStats.assists}
+                      points={currentSeasonStats.points}
+                      shots={currentSeasonStats.shots || 0}
+                      plusMinus={currentSeasonStats.plusMinus || 0}
+                      toiMinutes={(typeof avgToi === 'string' && avgToi.includes(':')
+                        ? parseFloat(avgToi.split(':')[0]) + parseFloat(avgToi.split(':')[1]) / 60
+                        : 0) * currentSeasonStats.gamesPlayed}
+                      gamesPlayed={currentSeasonStats.gamesPlayed}
+                      position={player.position}
+                      playerName={`${player.firstName.default} ${player.lastName.default}`}
+                      realShotsFor={gameData?.shotsFor || []}
+                      realShotsAgainst={gameData?.shotsAgainst || []}
+                      gamesAnalyzed={gameData?.gamesProcessed || 0}
+                    />
+                  </div>
+                )}
+              </section>
+
+              {/* Section 4: Linemate Chemistry (WOWY) */}
+              {!isGoalie && (
+                <section className="stats-section deep-analytics">
+                  <h2 className="section-title">Linemate Chemistry (WOWY)</h2>
+                  <p className="section-description">
+                    With Or Without You analysis: how on-ice possession shifts when paired with or separated from teammates.
+                  </p>
+                  <div className="deep-panel">
+                    {linemateLoading && !linemateChemistry ? (
+                      <div className="loading" style={{ padding: '1rem 0' }}>
+                        <div className="loading-spinner"></div>
+                        <p>Loading linemate chemistry…</p>
+                      </div>
+                    ) : linemateChemistry && linemateChemistry.pairs.length > 0 ? (
+                      <LinemateWithWithout
+                        title={`Linemate With/Without — ${linemateChemistry.gamesAnalyzed} games`}
+                        focusPlayerId={player.playerId}
+                        focusPlayerName={`${player.firstName.default} ${player.lastName.default}`}
+                        pairs={linemateChemistry.pairs}
+                      />
+                    ) : (
+                      <div className="empty-state">
+                        <p>No linemate chemistry yet — not enough shared ice time in the loaded games.</p>
+                      </div>
+                    )}
+                  </div>
+                </section>
               )}
-            </section>
+            </div>
           )}
 
           {/* EDGE Tracking Tab */}
-          {activeTab === 'edge' && (
+          {isEdge && (
             <section className="stats-section">
               {edgeLoading && (
                 <div className="loading">
@@ -1521,152 +1679,13 @@ function PlayerProfile() {
             </section>
           )}
 
-          {/* Deep Analytics Tab — signature visuals built from this season's real play-by-play */}
-          {activeTab === 'deep' && (
-            <section className="stats-section deep-analytics">
-              <h2 className="section-title">Deep Analytics</h2>
-              <p className="section-description">
-                Four views of finishing that surface streak shape, directional strengths, and trajectory — not available on MoneyPuck, NHL EDGE, or HockeyViz.
-              </p>
-
-              {advancedAnalytics && advancedAnalytics.playerShots.length > 0 ? (
-                <>
-                  {!isGoalie && (() => {
-                    // The WAR/RAPM artifacts are current-season only.
-                    // For past-season profiles (retired players,
-                    // long-injured rosters), surface a clear notice
-                    // instead of silently rendering current-season WAR.
-                    if (!seasonMatchesCurrent) {
-                      return (
-                        <div className="deep-panel">
-                          <div className="empty-state">
-                            <p>WAR breakdown is only available for the current season ({formatSeasonId(parseInt(getCurrentSeason(), 10))}). The 3-Year WAR History strip below shows this player&apos;s historical totals.</p>
-                          </div>
-                        </div>
-                      );
-                    }
-                    if (!warTables) {
-                      return (
-                        <div className="deep-panel">
-                          <div className="loading" style={{ padding: '1rem 0' }}>
-                            <div className="loading-spinner"></div>
-                            <p>Loading season-wide WAR tables from worker…</p>
-                          </div>
-                        </div>
-                      );
-                    }
-                    const row = warTables.skaters[player.playerId];
-                    if (!row) {
-                      return (
-                        <div className="deep-panel">
-                          <div className="empty-state">
-                            <p>No WAR data for this player yet — likely hasn&apos;t played the 5-game minimum for league inclusion.</p>
-                          </div>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className="deep-panel">
-                        <WARBreakdown
-                          title="Wins Above Replacement"
-                          playerName={`${player.firstName.default} ${player.lastName.default}`}
-                          result={computeSkaterWAR(row, rapmAdjustedContext ?? warTables.context, rapm)}
-                        />
-                      </div>
-                    );
-                  })()}
-
-                  {/* 3-Year WAR History — full size. Renders for both
-                      skaters and goalies. Component handles its own
-                      loading / empty states + position-aware row content
-                      (skaters: EV/PP/PK/Other; goalies: Save/Repl). */}
-                  <div className="deep-panel">
-                    <WARHistoryStrip
-                      playerId={player.playerId}
-                      position={
-                        isGoalie
-                          ? 'G'
-                          : (player.position === 'D' ? 'D' : 'F')
-                      }
-                      currentSeasonResult={
-                        isGoalie ? shareGoalieWarResult : shareWarResult
-                      }
-                      title="3-Year WAR History"
-                    />
-                  </div>
-
-                  {/* RAPM is current-season-only — passing rapm for a
-                      past-season profile would conflate the player's
-                      displayed era with 25-26 ridge coefficients. */}
-                  {seasonMatchesCurrent && (
-                    <div className="deep-panel">
-                      <RAPMImpactCard
-                        playerId={player.playerId}
-                        playerName={`${player.firstName.default} ${player.lastName.default}`}
-                        position={player.position}
-                        rapm={rapm}
-                      />
-                    </div>
-                  )}
-
-                  <div className="deep-panel">
-                    <GoalsAboveExpectedCard
-                      title="Finishing summary"
-                      shots={advancedAnalytics.playerShots}
-                    />
-                  </div>
-
-                  <div className="deep-panel">
-                    <RollingFinishingTrajectory
-                      title="Cumulative finishing trajectory"
-                      shots={advancedAnalytics.playerShots}
-                    />
-                  </div>
-
-                  <div className="deep-panel">
-                    <HotColdZoneRadial
-                      title="Hot/Cold Zones — directional shooting talent"
-                      shots={advancedAnalytics.playerShots}
-                    />
-                  </div>
-
-                  {!isGoalie && (
-                    <div className="deep-panel">
-                      {linemateLoading && !linemateChemistry ? (
-                        <div className="loading" style={{ padding: '1rem 0' }}>
-                          <div className="loading-spinner"></div>
-                          <p>Loading linemate chemistry…</p>
-                        </div>
-                      ) : linemateChemistry && linemateChemistry.pairs.length > 0 ? (
-                        <LinemateWithWithout
-                          title={`Linemate With/Without — ${linemateChemistry.gamesAnalyzed} games`}
-                          focusPlayerId={player.playerId}
-                          focusPlayerName={`${player.firstName.default} ${player.lastName.default}`}
-                          pairs={linemateChemistry.pairs}
-                        />
-                      ) : (
-                        <div className="empty-state">
-                          <p>No linemate chemistry yet — not enough shared ice time in the loaded games.</p>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="empty-state">
-                  <p>Play-by-play shot data is still loading or unavailable.</p>
-                </div>
-              )}
-            </section>
-          )}
-
           {/* Share Card Tab */}
-          {activeTab === 'card' && !currentSeasonStats && (
+          {isCard && !currentSeasonStats && (
             <section className="stats-section" style={{ textAlign: 'center', padding: '3rem 1rem' }}>
               <p style={{ color: '#6b7280' }}>No current season stats available for the share card.</p>
             </section>
           )}
-          {activeTab === 'card' && currentSeasonStats && (
+          {isCard && currentSeasonStats && (
             <section className="stats-section">
               <div className="card-section">
                 <h2 className="section-title">Shareable Analytics Card</h2>

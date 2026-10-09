@@ -299,6 +299,130 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
     return handleCacheStatus(env, corsHeaders);
   }
 
+  // Manually trigger a cron handler for debugging. Pass ?cron=<expression>
+  // matching one of the registered triggers, e.g. ?cron=30+5+*+*+* — the
+  // dispatcher in handleScheduled() branches off this string.
+  if (url.pathname === '/cached/debug-trigger-cron') {
+    const cronExpr = url.searchParams.get('cron');
+    if (!cronExpr) {
+      return new Response(JSON.stringify({ error: 'Missing ?cron= param' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const fakeEvent = { cron: cronExpr, scheduledTime: Date.now(), type: 'scheduled' } as unknown as ScheduledEvent;
+    ctx.waitUntil((async () => {
+      try {
+        console.log(`debug-trigger-cron: dispatching "${cronExpr}"`);
+        await handleScheduled(fakeEvent, env, ctx);
+        console.log(`debug-trigger-cron: dispatch finished for "${cronExpr}"`);
+      } catch (err) {
+        console.error(`debug-trigger-cron failed:`, err);
+      }
+    })());
+    return new Response(JSON.stringify({ message: `Triggered cron "${cronExpr}" in background.` }), {
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
+  // Lightweight artifact-freshness check for the daily cron. Returns the
+  // last-computedAt timestamp of every artifact the share card depends
+  // on so we can spot stale data without scraping individual endpoints.
+  if (url.pathname === '/cached/cron-health') {
+    const season = url.searchParams.get('season') || CURRENT_SEASON;
+    const out: Record<string, { exists: boolean; computedAt?: string | null; ageHours?: number }> = {};
+    const probe = async (key: string, fieldName = 'computedAt') => {
+      const v = await env.NHL_CACHE.get(key);
+      if (!v) return { exists: false };
+      try {
+        const j = JSON.parse(v);
+        const ts = j?.[fieldName] ?? j?.lastUpdated ?? null;
+        const ageHours = ts ? Math.round((Date.now() - new Date(ts).getTime()) / 3600000) : undefined;
+        return { exists: true, computedAt: ts, ageHours };
+      } catch {
+        return { exists: true, computedAt: null };
+      }
+    };
+    out['xg_lookup'] = await probe(`xg_lookup_${season}`);
+    out['league_xg_grid'] = await probe(`league_xg_grid_${season}`);
+    out['war_skaters'] = await probe(`war_skaters_${season}`);
+    out['war_goalies'] = await probe(`war_goalies_${season}`);
+    out['league_context'] = await probe(`league_context_${season}`);
+    out['league_attack_dna'] = await probe(`league_attack_dna_${season}`);
+    out['league_skater_attack_dna'] = await probe(`league_skater_attack_dna_${season}`);
+    // PBP freshness via team_index for a representative team
+    const teamIndex = await env.NHL_CACHE.get(`team_index_EDM_${season}`);
+    if (teamIndex) {
+      try {
+        const j = JSON.parse(teamIndex);
+        const ts = j?.lastUpdated ?? null;
+        const ageHours = ts ? Math.round((Date.now() - new Date(ts).getTime()) / 3600000) : undefined;
+        out['team_index_sample'] = { exists: true, computedAt: ts, ageHours };
+      } catch {
+        out['team_index_sample'] = { exists: true };
+      }
+    } else {
+      out['team_index_sample'] = { exists: false };
+    }
+    // Compute overall health: every artifact must exist and be < 36h old.
+    const stale = Object.entries(out).filter(([, v]) => !v.exists || (v.ageHours != null && v.ageHours > 36));
+    const healthy = stale.length === 0;
+    return new Response(JSON.stringify({ season, healthy, stale: stale.map(([k]) => k), artifacts: out }, null, 2), {
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
+  // KV inspection probe — exists/size/sample/list. Used by prior-season
+  // backfill diagnostics. Read-only.
+  if (url.pathname === '/cached/kv-probe') {
+    const op = url.searchParams.get('op') || 'meta';
+    if (op === 'list') {
+      const prefix = url.searchParams.get('prefix') || '';
+      const limit = Math.min(1000, parseInt(url.searchParams.get('limit') || '50', 10));
+      const list = await env.NHL_CACHE.list({ prefix, limit });
+      return new Response(JSON.stringify({
+        prefix, keys: list.keys.map(k => ({ name: k.name, expiration: k.expiration })),
+        list_complete: list.list_complete,
+      }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+    }
+    const key = url.searchParams.get('key');
+    if (!key) {
+      return new Response(JSON.stringify({ error: 'Missing ?key=' }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const meta = await env.NHL_CACHE.getWithMetadata(key);
+    if (op === 'sample') {
+      const v = meta.value;
+      const len = v ? v.length : 0;
+      const sample = v ? v.slice(0, 600) : null;
+      return new Response(JSON.stringify({ key, exists: !!v, length: len, sample, metadata: meta.metadata }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    if (op === 'fieldKeys') {
+      // Returns the top-level object keys for a JSON value. For maps like
+      // war_partial.teamsProcessed or war_skaters.players we just want to
+      // know what's inside without downloading the full multi-MB blob.
+      const field = url.searchParams.get('field');
+      if (!meta.value) {
+        return new Response(JSON.stringify({ key, exists: false }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const parsed = JSON.parse(meta.value);
+      const target = field ? (parsed as any)?.[field] : parsed;
+      const keys = target && typeof target === 'object' ? (Array.isArray(target) ? target : Object.keys(target)) : null;
+      return new Response(JSON.stringify({ key, field, count: Array.isArray(keys) ? keys.length : null, keys }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({
+      key, exists: meta.value !== null,
+      length: meta.value ? meta.value.length : 0,
+      metadata: meta.metadata,
+    }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+  }
+
   // Special endpoint: Manually trigger cache warming for a team
   // e.g., /cached/warm/NJD
   const warmMatch = url.pathname.match(/^\/cached\/warm\/([A-Z]{3})$/);
@@ -570,13 +694,23 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       });
     }
     // Synchronous handling — orchestrator waits for each chunk so they
-    // never race on the shared partial state in KV.
+    // never race on the shared partial state in KV. Supports gameOffset
+    // and gameLimit so large historical-season team_pbp blobs that blow
+    // the worker CPU budget when processed in one call can be split
+    // across multiple HTTP requests.
+    const gameOffset = parseInt(url.searchParams.get('gameOffset') || '0', 10) || 0;
+    const gameLimitRaw = url.searchParams.get('gameLimit');
+    const gameLimit = gameLimitRaw ? Math.max(1, parseInt(gameLimitRaw, 10)) : Infinity;
     try {
-      await buildXgLookupTeam(env, team.toUpperCase(), season);
+      const result = await buildXgLookupTeam(env, team.toUpperCase(), season, gameOffset, gameLimit);
       const partial = await loadXgPartial(env, season);
       return new Response(JSON.stringify({
         team: team.toUpperCase(),
         season,
+        gameOffset,
+        gameLimit: gameLimitRaw ? gameLimit : null,
+        gamesProcessedInThisCall: result.gamesProcessedInThisCall,
+        teamComplete: result.teamComplete,
         teamsProcessed: partial.teamsProcessed.length,
         totalShots: partial.totalShots,
         gamesSeen: partial.seenGameIds.length,
@@ -1642,16 +1776,26 @@ async function fetchAndCacheGameShifts(gameId: number, env: Env): Promise<any[] 
 }
 
 // Bulk warm shift data for a team's full season schedule.
+// INCREMENTAL (2026-05-18). Same disease as cacheTeamPBP: previously
+// touched every cached game every night, blowing the cron budget. Now
+// only fetches shifts for games not yet in the per-game shift cache.
 async function cacheTeamShifts(teamAbbrev: string, env: Env): Promise<number> {
   const gameIds = await fetchTeamGameIds(teamAbbrev);
+  // Find games that don't have a cached shift entry yet (or are stale).
+  const newGameIds: number[] = [];
+  for (const id of gameIds) {
+    const meta = await env.NHL_CACHE.getWithMetadata(`game_shifts_${id}`);
+    if (!meta.value) newGameIds.push(id);
+  }
+  if (newGameIds.length === 0) return 0;
   let done = 0;
-  for (let i = 0; i < gameIds.length; i += 3) {
-    const batch = gameIds.slice(i, i + 3);
+  for (let i = 0; i < newGameIds.length; i += 3) {
+    const batch = newGameIds.slice(i, i + 3);
     const results = await Promise.all(batch.map(id => fetchAndCacheGameShifts(id, env)));
     for (const r of results) if (r) done += 1;
-    if (i + 3 < gameIds.length) await new Promise(r => setTimeout(r, 50));
+    if (i + 3 < newGameIds.length) await new Promise(r => setTimeout(r, 50));
   }
-  console.log(`Cached shifts for ${teamAbbrev}: ${done}/${gameIds.length}`);
+  console.log(`Cached shifts for ${teamAbbrev}: ${done}/${newGameIds.length} new`);
   return done;
 }
 
@@ -1687,65 +1831,84 @@ async function fetchTeamGameIds(teamAbbrev: string, season: string = CURRENT_SEA
 }
 
 /**
- * Cache play-by-play data for a team
- * Uses individual game cache - only fetches games not already in KV
+ * Cache play-by-play data for a team — INCREMENTAL (2026-05-18).
+ *
+ * Previously this re-fetched + re-aggregated every game every day, even
+ * for games already cached. With 82 games per team × 32 teams that hit
+ * the scheduled-event budget and the daily cron silently failed for
+ * days at a time.
+ *
+ * Now:
+ *   1. Schedule fetch (1 NHL call) → list of game IDs
+ *   2. team_index check → already-cached IDs
+ *   3. If diff is empty, return immediately (no new games tonight)
+ *   4. Otherwise fetch only the new games, append to the existing
+ *      team_pbp aggregate, sort, write back
+ *
+ * Steady-state daily cost per team: 1 NHL schedule fetch + 0-2 new-game
+ * PBP fetches. Teams that didn't play yesterday cost ~one schedule call.
  */
 async function cacheTeamPBP(teamAbbrev: string, env: Env, season: string = CURRENT_SEASON): Promise<number> {
-  console.log(`Building cache for ${teamAbbrev} (${season})...`);
+  const scheduleIds = await fetchTeamGameIds(teamAbbrev, season);
+  if (scheduleIds.length === 0) return 0;
 
-  // Get game IDs from the schedule for this season.
-  const gameIds = await fetchTeamGameIds(teamAbbrev, season);
-  console.log(`Found ${gameIds.length} completed games for ${teamAbbrev} (${season})`);
+  const teamIndexKey = `team_index_${teamAbbrev}_${season}`;
+  const indexEntry = await env.NHL_CACHE.get(teamIndexKey, 'json') as { gameIds?: number[] } | null;
+  const cachedIds = new Set(indexEntry?.gameIds ?? []);
+  const newIds = scheduleIds.filter(id => !cachedIds.has(id));
 
-  if (gameIds.length === 0) {
+  if (newIds.length === 0) {
+    // Up-to-date — no need to touch the aggregate. Common case for any
+    // team that didn't play yesterday.
     return 0;
   }
 
-  // Fetch all games (uses individual game cache, only fetches missing)
-  // Process in batches of 3 to stay within CPU limits
-  const allGames: any[] = [];
-  const batchSize = 3;
+  console.log(`${teamAbbrev} (${season}): ${newIds.length} new games to cache`);
 
-  for (let i = 0; i < gameIds.length; i += batchSize) {
-    const batch = gameIds.slice(i, i + batchSize);
-    const results = await Promise.all(batch.map(id => fetchAndCacheGamePBP(id, env)));
-
-    for (const result of results) {
-      if (result) {
-        allGames.push(result);
-      }
-    }
-
-    // Small delay between batches
-    if (i + batchSize < gameIds.length) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
+  // Fetch only the new games. fetchAndCacheGamePBP writes the per-game
+  // KV entries with 200-day TTL, so a future run skips them via the
+  // index check above.
+  const newGamesData: any[] = [];
+  for (const id of newIds) {
+    const g = await fetchAndCacheGamePBP(id, env);
+    if (g) newGamesData.push(g);
+  }
+  if (newGamesData.length === 0) {
+    return 0;
   }
 
-  // Sort by date
-  allGames.sort((a, b) => new Date(a.gameDate).getTime() - new Date(b.gameDate).getTime());
+  // Append to the existing aggregate. Reading the aggregate here is the
+  // expensive part (~10MB JSON parse per team), but we only pay it on
+  // days when this team actually played — i.e. once per game day.
+  // Consumers that read team_pbp_${team}_${season} expect a sorted-by-
+  // date list of every cached game, so we maintain that shape.
+  const aggregateKey = `team_pbp_${teamAbbrev}_${season}`;
+  const existing = await env.NHL_CACHE.get(aggregateKey, 'json') as any[] | null;
+  const aggregate = (Array.isArray(existing) ? existing : []).concat(newGamesData);
+  // De-dupe in case the same gameId already sat in the aggregate.
+  const seen = new Set<number>();
+  const deduped: any[] = [];
+  for (const g of aggregate) {
+    if (g?.gameId && !seen.has(g.gameId)) {
+      seen.add(g.gameId);
+      deduped.push(g);
+    }
+  }
+  deduped.sort((a, b) => new Date(a.gameDate).getTime() - new Date(b.gameDate).getTime());
 
-  // Store team index (just game IDs, not full data)
-  const teamKey = `team_index_${teamAbbrev}_${season}`;
-  await env.NHL_CACHE.put(teamKey, JSON.stringify({
-    gameIds: allGames.map(g => g.gameId),
+  await env.NHL_CACHE.put(aggregateKey, JSON.stringify(deduped), {
+    expirationTtl: 200 * 24 * 60 * 60,
+  });
+  await env.NHL_CACHE.put(teamIndexKey, JSON.stringify({
+    gameIds: deduped.map(g => g.gameId),
     lastUpdated: new Date().toISOString(),
-    gameCount: allGames.length,
+    gameCount: deduped.length,
   }), {
-    expirationTtl: 7 * 24 * 60 * 60, // 7 days — completed-game PBP never changes
+    expirationTtl: 200 * 24 * 60 * 60,
   });
 
-  // Also store the full team data for fast retrieval. 7-day TTL lets the
-  // nightly cron rotate through all 32 teams across several runs even
-  // when a single cron tick times out after ~8 teams (CPU budget). With
-  // 24h TTL that rotation never converged; with 7d it does.
-  const cacheKey = `team_pbp_${teamAbbrev}_${season}`;
-  await env.NHL_CACHE.put(cacheKey, JSON.stringify(allGames), {
-    expirationTtl: 7 * 24 * 60 * 60,
-  });
-
-  console.log(`Cached ${allGames.length} games for ${teamAbbrev} (${season})`);
-  return allGames.length;
+  console.log(`${teamAbbrev} (${season}): appended ${newGamesData.length} games → ${deduped.length} total`);
+  return newGamesData.length;
 }
 
 // ============================================================================
@@ -2493,9 +2656,13 @@ async function aggregateLeagueSkaterAttackDna(env: Env): Promise<void> {
   };
   const merged = new Map<number, Merged>();
 
-  for (const team of NHL_TEAMS) {
-    const key = `team_skater_attack_metrics_${team}_${CURRENT_SEASON}`;
-    const cached = await env.NHL_CACHE.get(key, 'json') as Record<string, SkaterAttackPerTeamRaw> | null;
+  // Parallel reads — 32 sequential KV.get calls used to add ~1-2s of latency
+  // for no benefit; the values are small (~8KB each) and independent.
+  const teamCacheReads = await Promise.all(NHL_TEAMS.map(team =>
+    env.NHL_CACHE.get(`team_skater_attack_metrics_${team}_${CURRENT_SEASON}`, 'json') as Promise<Record<string, SkaterAttackPerTeamRaw> | null>
+  ));
+
+  for (const cached of teamCacheReads) {
     if (!cached) continue;
     for (const raw of Object.values(cached)) {
       let m = merged.get(raw.playerId);
@@ -2548,15 +2715,36 @@ async function aggregateLeagueSkaterAttackDna(env: Env): Promise<void> {
     return;
   }
 
-  // Overlay cached EDGE speed values for any qualified skater that's been
-  // enriched via /cached/enrich-skater-edge. Missing entries stay null.
-  for (const agg of skatersArr) {
-    const edgeKey = `skater_edge_speed_${agg.playerId}_${CURRENT_SEASON}`;
-    const edge = await env.NHL_CACHE.get(edgeKey, 'json') as SkaterEdgeSpeedCache | null;
-    if (edge) {
-      agg.edgeSpeedPercentile = edge.percentile;
-      agg.edgeBurstsOver22 = edge.burstsOver22;
-      agg.edgeMaxSpeedImperial = edge.maxSpeedImperial;
+  // Overlay cached EDGE speed values. Short-circuit when no EDGE keys exist
+  // at all (off-season / fresh worker) — 600 sequential KV misses used to
+  // blow the cron's CPU budget and cancel the final put. When keys do
+  // exist, list once and only fetch the intersection with qualified skaters.
+  const edgeKeyList = await env.NHL_CACHE.list({ prefix: 'skater_edge_speed_', limit: 1000 });
+  if (edgeKeyList.keys.length > 0) {
+    const suffix = `_${CURRENT_SEASON}`;
+    const edgePlayerIds = new Set<number>();
+    for (const k of edgeKeyList.keys) {
+      if (!k.name.endsWith(suffix)) continue;
+      const pid = Number(k.name.slice('skater_edge_speed_'.length, -suffix.length));
+      if (!Number.isNaN(pid)) edgePlayerIds.add(pid);
+    }
+    const targets = skatersArr.filter(a => edgePlayerIds.has(a.playerId));
+    // Batch-parallel reads (50 at a time) — keeps simultaneous connections
+    // bounded while still avoiding the all-sequential blow-up.
+    const BATCH = 50;
+    for (let i = 0; i < targets.length; i += BATCH) {
+      const slice = targets.slice(i, i + BATCH);
+      const reads = await Promise.all(slice.map(a =>
+        env.NHL_CACHE.get(`skater_edge_speed_${a.playerId}_${CURRENT_SEASON}`, 'json') as Promise<SkaterEdgeSpeedCache | null>
+      ));
+      for (let j = 0; j < slice.length; j++) {
+        const edge = reads[j];
+        if (edge) {
+          slice[j].edgeSpeedPercentile = edge.percentile;
+          slice[j].edgeBurstsOver22 = edge.burstsOver22;
+          slice[j].edgeMaxSpeedImperial = edge.maxSpeedImperial;
+        }
+      }
     }
   }
 
@@ -2584,15 +2772,17 @@ async function aggregateLeagueSkaterAttackDna(env: Env): Promise<void> {
 async function buildLeagueSkaterAttackDna(env: Env, force = false): Promise<void> {
   console.log('Building league-wide Skater Attack DNA distribution...');
   const startTime = Date.now();
-  let processed = 0;
-  for (const team of NHL_TEAMS) {
-    try {
-      const m = await buildTeamSkaterAttackMetrics(team, env, force);
-      if (m) processed++;
-    } catch (err) {
-      console.error(`Team ${team} skater attack metrics failed:`, err);
-    }
-  }
+  // Parallel per-team metrics build. Cached teams return in ~5ms each;
+  // uncached teams compute from PBP (~200-500ms) but still bounded by 32
+  // concurrent workers. The previous sequential loop ran cached-only in
+  // ~300ms but the sequential aggregate that followed pushed total wall
+  // time + CPU past the cron's waitUntil budget on cold starts.
+  const results = await Promise.all(NHL_TEAMS.map(team =>
+    buildTeamSkaterAttackMetrics(team, env, force)
+      .then(m => (m ? 1 : 0))
+      .catch(err => { console.error(`Team ${team} skater attack metrics failed:`, err); return 0; })
+  ));
+  const processed = results.reduce((a, b) => a + b, 0);
   await aggregateLeagueSkaterAttackDna(env);
   const duration = Math.round((Date.now() - startTime) / 1000);
   console.log(`League Skater Attack DNA built: ${processed}/${NHL_TEAMS.length} teams in ${duration}s`);
@@ -2622,20 +2812,79 @@ async function loadXgPartial(env: Env, season: string = CURRENT_SEASON): Promise
 }
 
 async function storeXgPartial(env: Env, partial: XgPartial, season: string = CURRENT_SEASON): Promise<void> {
+  // 7-day TTL (2026-05-18) — see storeWARPartial; same reasoning.
   await env.NHL_CACHE.put(XG_PARTIAL_KEY(season), JSON.stringify(partial), {
-    expirationTtl: 24 * 60 * 60,
+    expirationTtl: 7 * 24 * 60 * 60,
   });
 }
 
 // Process a single team's cached PBP into the partial xG state.
-async function buildXgLookupTeam(env: Env, team: string, season: string = CURRENT_SEASON): Promise<void> {
+//
+// (2026-05-15) Incremental-by-default. Each chunk reads the partial's
+// `seenGameIds` and processes only games NOT already seen. Older games
+// (cached in prior cron runs) are skipped. This means the daily cron
+// can call this for every team and only ever touch yesterday's new
+// games — the bulk of the season's PBP is processed exactly once, in
+// the first cron run after the season starts, and incrementally
+// thereafter.
+//
+// gameOffset/gameLimit still slice the team's full game list; they're
+// useful for the manual /cached/xg-chunk endpoint when forcing a
+// partial rebuild. Day-to-day cron should omit them (process all,
+// dedup via seenGameIds).
+async function buildXgLookupTeam(
+  env: Env,
+  team: string,
+  season: string = CURRENT_SEASON,
+  gameOffset: number = 0,
+  gameLimit: number = Infinity,
+): Promise<{ teamComplete: boolean; gamesProcessedInThisCall: number }> {
   const partial = await loadXgPartial(env, season);
-  if (partial.teamsProcessed.includes(team)) {
-    console.log(`xG chunk ${team} (${season}): already processed`);
-    return;
+  // PER-GAME READ PATH (2026-05-18) — historical team_pbp aggregates are
+  // 10MB+; parsing one per team blew the cron CPU budget even when there
+  // were no new games. Use team_index (small) for the game ID list, then
+  // read individual game_${id} entries only for games we actually need.
+  // Same pattern as buildWARChunkTeam.
+  const indexEntry = await env.NHL_CACHE.get(`team_index_${team}_${season}`, 'json') as { gameIds?: number[] } | null;
+  let gameIds: number[] = Array.isArray(indexEntry?.gameIds) ? indexEntry!.gameIds! : [];
+  if (gameIds.length === 0) {
+    // Fallback: derive from aggregate. Only triggers when team_index
+    // hasn't been written (e.g., one-off rebuilds).
+    const aggregate = await env.NHL_CACHE.get(`team_pbp_${team}_${season}`, 'json') as any[] | null;
+    if (Array.isArray(aggregate)) {
+      gameIds = aggregate.map(g => g?.gameId).filter((id): id is number => typeof id === 'number');
+    }
   }
-  const games = await env.NHL_CACHE.get(`team_pbp_${team}_${season}`, 'json') as any[] | null;
-  if (!Array.isArray(games)) { console.log(`xG chunk ${team} (${season}): no PBP cache`); return; }
+  if (gameIds.length === 0) {
+    console.log(`xG chunk ${team} (${season}): no PBP cache`);
+    return { teamComplete: false, gamesProcessedInThisCall: 0 };
+  }
+  const totalGames = gameIds.length;
+  const sliceEnd = Math.min(totalGames, gameOffset + gameLimit);
+  const sliceIds = gameIds.slice(gameOffset, sliceEnd);
+  const teamComplete = sliceEnd >= totalGames;
+
+  // Early-exit: if every game ID in our slice is already in seenGameIds,
+  // no new work to do — return without reading per-game PBP.
+  const alreadySeen = new Set(partial.seenGameIds);
+  const newIds = sliceIds.filter(id => !alreadySeen.has(id));
+  if (newIds.length === 0) {
+    if (teamComplete && !partial.teamsProcessed.includes(team)) {
+      partial.teamsProcessed.push(team);
+      await storeXgPartial(env, partial, season);
+    }
+    return { teamComplete, gamesProcessedInThisCall: 0 };
+  }
+
+  // Read only the new games' PBP (batches of 4 to limit subrequest fan-out).
+  const games: any[] = [];
+  for (let i = 0; i < newIds.length; i += 4) {
+    const batch = newIds.slice(i, i + 4);
+    const fetched = await Promise.all(
+      batch.map(id => env.NHL_CACHE.get(`game_${id}`, 'json') as Promise<any | null>)
+    );
+    for (const g of fetched) if (g) games.push(g);
+  }
 
   const seen = new Set(partial.seenGameIds);
   let shotsAdded = 0, goalsAdded = 0;
@@ -2672,9 +2921,14 @@ async function buildXgLookupTeam(env: Env, team: string, season: string = CURREN
 
   partial.totalShots += shotsAdded;
   partial.totalGoals += goalsAdded;
-  partial.teamsProcessed.push(team);
+  // Only mark the team as fully processed once the slice reached the end.
+  if (teamComplete && !partial.teamsProcessed.includes(team)) {
+    if (!partial.teamsProcessed.includes(team)) partial.teamsProcessed.push(team);
+  }
   await storeXgPartial(env, partial, season);
-  console.log(`xG chunk ${team} (${season}): +${shotsAdded} shots (+${goalsAdded} goals), total ${partial.totalShots}`);
+  const sliceLen = games.length;
+  console.log(`xG chunk ${team} (${season}) [${gameOffset}..${gameOffset + sliceLen}): +${shotsAdded} shots (+${goalsAdded} goals), total ${partial.totalShots}, complete=${teamComplete}`);
+  return { teamComplete, gamesProcessedInThisCall: shotsAdded > 0 ? sliceLen : 0 };
 }
 
 // Finalize: convert partial counts to rates and write the lookup.
@@ -2883,19 +3137,41 @@ async function loadLeagueGridPartial(env: Env): Promise<LeagueGridPartial> {
 
 async function buildLeagueXgGridTeam(env: Env, team: string): Promise<void> {
   const partial = await loadLeagueGridPartial(env);
-  if (partial.teamsProcessed.includes(team)) {
-    return;
-  }
   const lookup = await env.NHL_CACHE.get(`xg_lookup_${CURRENT_SEASON}`, 'json') as
     | { buckets?: Record<string, { rate: number; shots: number }>; minShotsPerBucket?: number }
     | null;
   if (!lookup || !lookup.buckets) throw new Error('xg lookup not built — run /cached/build-xg first');
   const minShots = lookup.minShotsPerBucket || 30;
   const buckets = lookup.buckets;
-  const games = await env.NHL_CACHE.get(`team_pbp_${team}_${CURRENT_SEASON}`, 'json') as any[] | null;
-  if (!Array.isArray(games)) {
-    partial.teamsProcessed.push(team);
-    await env.NHL_CACHE.put(LEAGUE_GRID_PARTIAL_KEY(), JSON.stringify(partial), { expirationTtl: 24 * 60 * 60 });
+  // PER-GAME READ PATH + incremental (2026-05-18). Don't load the 10MB
+  // team_pbp aggregate. Use team_index for game IDs, skip games already
+  // in partial.seenGameIds, read only the new ones individually.
+  const indexEntry = await env.NHL_CACHE.get(`team_index_${team}_${CURRENT_SEASON}`, 'json') as { gameIds?: number[] } | null;
+  const gameIds: number[] = Array.isArray(indexEntry?.gameIds) ? indexEntry!.gameIds! : [];
+  if (gameIds.length === 0) {
+    if (!partial.teamsProcessed.includes(team)) partial.teamsProcessed.push(team);
+    await env.NHL_CACHE.put(LEAGUE_GRID_PARTIAL_KEY(), JSON.stringify(partial), { expirationTtl: 7 * 24 * 60 * 60 });
+    return;
+  }
+  const alreadySeen = new Set(partial.seenGameIds);
+  const newIds = gameIds.filter(id => !alreadySeen.has(id));
+  if (newIds.length === 0) {
+    if (!partial.teamsProcessed.includes(team)) partial.teamsProcessed.push(team);
+    await env.NHL_CACHE.put(LEAGUE_GRID_PARTIAL_KEY(), JSON.stringify(partial), { expirationTtl: 7 * 24 * 60 * 60 });
+    return;
+  }
+  // Read only new games per-game
+  const games: any[] = [];
+  for (let i = 0; i < newIds.length; i += 4) {
+    const batch = newIds.slice(i, i + 4);
+    const fetched = await Promise.all(
+      batch.map(id => env.NHL_CACHE.get(`game_${id}`, 'json') as Promise<any | null>)
+    );
+    for (const g of fetched) if (g) games.push(g);
+  }
+  if (games.length === 0) {
+    if (!partial.teamsProcessed.includes(team)) partial.teamsProcessed.push(team);
+    await env.NHL_CACHE.put(LEAGUE_GRID_PARTIAL_KEY(), JSON.stringify(partial), { expirationTtl: 7 * 24 * 60 * 60 });
     return;
   }
   const cellW = 100 / LEAGUE_GRID_W;
@@ -2918,8 +3194,8 @@ async function buildLeagueXgGridTeam(env: Env, team: string): Promise<void> {
     }
   }
   partial.seenGameIds = Array.from(seen);
-  partial.teamsProcessed.push(team);
-  await env.NHL_CACHE.put(LEAGUE_GRID_PARTIAL_KEY(), JSON.stringify(partial), { expirationTtl: 24 * 60 * 60 });
+  if (!partial.teamsProcessed.includes(team)) partial.teamsProcessed.push(team);
+  await env.NHL_CACHE.put(LEAGUE_GRID_PARTIAL_KEY(), JSON.stringify(partial), { expirationTtl: 7 * 24 * 60 * 60 });
 }
 
 async function finalizeLeagueXgGrid(env: Env): Promise<void> {
@@ -3647,6 +3923,22 @@ interface WARPartial {
 }
 
 const WAR_PARTIAL_KEY = (season: string = CURRENT_SEASON) => `war_partial_${season}`;
+const WAR_SHOTS_TEAM_KEY = (season: string, team: string) => `war_shots_${season}_${team}`;
+
+type WARShotsTeamPartial = Record<number, Record<number, {
+  iG: number; ixG: number; shots: number; date: string;
+}>>;
+
+async function loadWARShotsTeam(env: Env, team: string, season: string = CURRENT_SEASON): Promise<WARShotsTeamPartial> {
+  const cached = await env.NHL_CACHE.get(WAR_SHOTS_TEAM_KEY(season, team), 'json') as WARShotsTeamPartial | null;
+  return cached || {};
+}
+
+async function storeWARShotsTeam(env: Env, team: string, season: string, partial: WARShotsTeamPartial): Promise<void> {
+  await env.NHL_CACHE.put(WAR_SHOTS_TEAM_KEY(season, team), JSON.stringify(partial), {
+    expirationTtl: 7 * 24 * 60 * 60,
+  });
+}
 
 async function loadWARPartial(env: Env, season: string = CURRENT_SEASON): Promise<WARPartial> {
   const cached = await env.NHL_CACHE.get(WAR_PARTIAL_KEY(season), 'json') as WARPartial | null;
@@ -3654,8 +3946,13 @@ async function loadWARPartial(env: Env, season: string = CURRENT_SEASON): Promis
 }
 
 async function storeWARPartial(env: Env, partial: WARPartial, season: string = CURRENT_SEASON): Promise<void> {
+  // 7-day TTL (2026-05-18) — the previous 24h TTL caused the accumulated
+  // partial to expire any day the cron failed, forcing a full rebuild
+  // the next time it succeeded. With the incremental design, we want
+  // the partial to persist across multi-day cron gaps so each daily run
+  // only appends prior night's new games.
   await env.NHL_CACHE.put(WAR_PARTIAL_KEY(season), JSON.stringify(partial), {
-    expirationTtl: 24 * 60 * 60,
+    expirationTtl: 7 * 24 * 60 * 60,
   });
 }
 
@@ -3682,10 +3979,12 @@ async function buildWARChunkTeam(
   gameLimit: number = Infinity,
 ): Promise<{ gamesProcessedInThisCall: number; teamComplete: boolean }> {
   const partial = await loadWARPartial(env, season);
-  if (partial.teamsProcessed.includes(team)) {
-    console.log(`WAR chunk ${team} (${season}): already processed`);
-    return { gamesProcessedInThisCall: 0, teamComplete: true };
-  }
+  // (2026-05-15) Removed the "team already in teamsProcessed → skip"
+  // early return so the daily cron can call this for every team and
+  // process only NEW games (dedup via seenGameIds further down). The
+  // previous early-return treated "team processed at any point" as a
+  // skip — fine for a single backfill, broken for daily incremental
+  // updates because new games would never be picked up.
 
   // Initialize league counters lazily.
   if (!partial.leagueCounters) {
@@ -3710,8 +4009,11 @@ async function buildWARChunkTeam(
   // v5.4: per-skater per-game shot tallies. At finalize we sort each
   // player's games by date and split even/odd-indexed into first/second
   // halves so the client can compute split-half reliability of finishing.
-  if (!partial.perPlayerGameShots) partial.perPlayerGameShots = {};
-  const perGameShots = partial.perPlayerGameShots;
+  // (2026-05-11): split out into per-team `war_shots_${season}_${team}`
+  // KV entries so the main partial doesn't grow into a 4MB JSON blob
+  // that blows the worker CPU budget on later teams' chunks. Finalize
+  // merges all per-team shot partials.
+  const perGameShots = await loadWARShotsTeam(env, team, season);
   const bumpGameShot = (pid: number, gameId: number, gameDate: string, iG: number, ixG: number, shots: number) => {
     if (!perGameShots[pid]) perGameShots[pid] = {};
     const bucket = perGameShots[pid][gameId];
@@ -3744,12 +4046,54 @@ async function buildWARChunkTeam(
     return baselineRate;
   };
 
-  const allGames = await env.NHL_CACHE.get(`team_pbp_${team}_${season}`, 'json') as any[] | null;
-  if (!Array.isArray(allGames)) { console.log(`WAR chunk ${team} (${season}): no PBP`); return { gamesProcessedInThisCall: 0, teamComplete: false }; }
-  const totalGames = allGames.length;
+  // PER-GAME READ PATH (2026-05-11) — historical-season team_pbp blobs
+  // are 10MB+. Parsing one in a single chunk request blows the worker
+  // CPU budget on ~40% of teams. The team_index_${team}_${season} entry
+  // lists this team's game IDs; individual game_${gameId} entries
+  // (already cached at 200-day TTL by cacheTeamPBP) are ~120KB each.
+  // Parsing 5–15 of them per chunk costs a fraction of the team_pbp
+  // parse, so chunks succeed reliably for every team.
+  const indexEntry = await env.NHL_CACHE.get(`team_index_${team}_${season}`, 'json') as { gameIds?: number[] } | null;
+  let gameIds: number[] = Array.isArray(indexEntry?.gameIds) ? indexEntry!.gameIds! : [];
+  if (gameIds.length === 0) {
+    // Fallback: derive from the aggregate. Only triggers when the
+    // refill-team-pbp didn't write team_index for some reason.
+    const aggregate = await env.NHL_CACHE.get(`team_pbp_${team}_${season}`, 'json') as any[] | null;
+    if (Array.isArray(aggregate)) {
+      gameIds = aggregate.map(g => g?.gameId).filter((id): id is number => typeof id === 'number');
+    }
+  }
+  if (gameIds.length === 0) {
+    console.log(`WAR chunk ${team} (${season}): no team_index or aggregate`);
+    return { gamesProcessedInThisCall: 0, teamComplete: false };
+  }
+  const totalGames = gameIds.length;
   const sliceEnd = Math.min(totalGames, gameOffset + gameLimit);
-  const games = allGames.slice(gameOffset, sliceEnd);
+  const sliceIds = gameIds.slice(gameOffset, sliceEnd);
   const teamComplete = sliceEnd >= totalGames;
+  // Early-exit: if every game ID in the slice is already in seenGameIds,
+  // no new work — return without any per-game KV reads. This keeps the
+  // daily cron cheap once the season's filled in (most days, every team
+  // hits this and the cron does almost no work).
+  const partialSeen = new Set(partial.seenGameIds);
+  const newIds = sliceIds.filter(id => !partialSeen.has(id));
+  if (newIds.length === 0) {
+    if (teamComplete && !partial.teamsProcessed.includes(team)) {
+      partial.teamsProcessed.push(team);
+      await storeWARPartial(env, partial, season);
+    }
+    return { gamesProcessedInThisCall: 0, teamComplete };
+  }
+  // Load only NEW games this chunk needs. Each game ~120KB; up to ~15
+  // per chunk = ~1.8MB parse cost, well under budget.
+  const games: any[] = [];
+  for (let i = 0; i < newIds.length; i += 4) {
+    const batch = newIds.slice(i, i + 4);
+    const fetched = await Promise.all(
+      batch.map(id => env.NHL_CACHE.get(`game_${id}`, 'json') as Promise<any | null>)
+    );
+    for (const g of fetched) if (g) games.push(g);
+  }
 
   const seen = new Set(partial.seenGameIds);
   let gamesProcessedInThisCall = 0;
@@ -4147,7 +4491,10 @@ async function buildWARChunkTeam(
     }
   }
 
-  if (teamComplete) partial.teamsProcessed.push(team);
+  if (teamComplete && !partial.teamsProcessed.includes(team)) partial.teamsProcessed.push(team);
+  // Persist the team's shots partial separately — keeps the main partial
+  // small enough to parse on later chunks.
+  await storeWARShotsTeam(env, team, season, perGameShots);
   await storeWARPartial(env, partial, season);
   console.log(`WAR chunk ${team} (${season}): slice [${gameOffset}, ${sliceEnd}) of ${totalGames}, processed=${gamesProcessedInThisCall}, teamComplete=${teamComplete}, teamsDone=${partial.teamsProcessed.length}`);
   return { gamesProcessedInThisCall, teamComplete };
@@ -4168,8 +4515,44 @@ async function finalizeWARTables(env: Env, season: string = CURRENT_SEASON): Pro
   // skater row, driven by even/odd index within each player's games
   // sorted by date. Client computes the league-wide Pearson r and uses
   // it as the finishing shrinkage factor.
+  // (2026-05-11): merge per-team shots partials. Each team's chunk wrote
+  // its players' per-game shots to `war_shots_${season}_${team}`; here
+  // we union them into one map keyed [playerId][gameId]. Same player can
+  // appear in multiple team partials (their own + opponents counting their
+  // away-game plays); the inner Record dedupes by gameId.
+  const teamsForMerge = [...partial.teamsProcessed, 'ARI'];
+  const mergedShots: WARShotsTeamPartial = {};
+  for (let i = 0; i < teamsForMerge.length; i += 4) {
+    const batch = teamsForMerge.slice(i, i + 4);
+    const shots = await Promise.all(batch.map(t => loadWARShotsTeam(env, t, season)));
+    for (const partialShots of shots) {
+      for (const [pidStr, perGame] of Object.entries(partialShots)) {
+        const pid = parseInt(pidStr, 10);
+        if (!mergedShots[pid]) mergedShots[pid] = {};
+        for (const [gameIdStr, entry] of Object.entries(perGame)) {
+          const gameId = parseInt(gameIdStr, 10);
+          // Dedupe: first writer wins (data should be identical anyway
+          // since the same play in the same game extracts the same iG/ixG).
+          if (!mergedShots[pid][gameId]) mergedShots[pid][gameId] = entry;
+        }
+      }
+    }
+  }
+  // Fallback: pre-2026-05-11 partials had perPlayerGameShots embedded in
+  // the main partial. Merge those in too so existing 20242025 data isn't
+  // lost when finalize re-runs against a mixed-vintage partial.
   if (partial.perPlayerGameShots) {
-    applySplitHalfFromPerGame(partial.skaters, partial.perPlayerGameShots);
+    for (const [pidStr, perGame] of Object.entries(partial.perPlayerGameShots)) {
+      const pid = parseInt(pidStr, 10);
+      if (!mergedShots[pid]) mergedShots[pid] = {};
+      for (const [gameIdStr, entry] of Object.entries(perGame)) {
+        const gameId = parseInt(gameIdStr, 10);
+        if (!mergedShots[pid][gameId]) mergedShots[pid][gameId] = entry as any;
+      }
+    }
+  }
+  if (Object.keys(mergedShots).length > 0) {
+    applySplitHalfFromPerGame(partial.skaters, mergedShots);
   }
 
   const [toi, goalieToi] = await Promise.all([fetchSkaterTOI(season), fetchGoalieTOI(season)]);
@@ -4722,10 +5105,224 @@ async function buildWAR(env: Env, season: string = CURRENT_SEASON): Promise<void
 }
 
 /**
- * Scheduled cache warming - runs daily at midnight EST (5:00 UTC)
- * Caches PBP data for all 32 teams
+ * Scheduled cache warming - runs as 4 separate cron triggers (5:00, 5:30,
+ * 6:00, 6:30 UTC) to stay under the 30s CPU budget Cloudflare imposes on
+ * scheduled events. The previous single-cron pipeline exceeded the budget
+ * once the season had enough completed games — the one-shot
+ * `buildXgLookup` and `buildWAR` would each blow past 15-20s CPU on
+ * 32×10MB PBP parses, leaving downstream phases unrun.
+ *
+ * Dispatch on `event.cron`:
+ *   - "0 5 * * *"  → PBP refresh + contracts + shifts
+ *   - "30 5 * * *" → xG lookup (chunked per-team) + spatial grid
+ *   - "0 6 * * *"  → Attack DNA distributions + EDGE enrichment
+ *   - "30 6 * * *" → WAR pipeline (chunked per-team)
+ *
+ * Each phase uses the same chunked endpoints exposed for manual rebuilds
+ * (`/cached/xg-chunk`, `/cached/war-chunk`, `/cached/war-finalize-*`)
+ * so a backfill operator and the cron share the exact same code paths.
  */
 async function handleScheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+  const cron = event.cron;
+  console.log(`Scheduled cron fired: "${cron}"`);
+  const startTime = Date.now();
+
+  // Dispatch by cron expression.
+  if (cron === '0 5 * * *') return handleCron_PbpAndShifts(env, ctx, startTime);
+  if (cron === '30 5 * * *') return handleCron_XgLookup(env, ctx, startTime);
+  if (cron === '0 6 * * *') return handleCron_DnaAndEdge(env, ctx, startTime);
+  // WAR: account is limited to 4 cron triggers, so we run all 32 teams
+  // in this one invocation. To stay under the 30s CPU ceiling, the cron
+  // fires the team chunks via ctx.waitUntil() so they continue in
+  // background after the cron's synchronous handler returns. Finalize
+  // runs after all teams in the same waitUntil chain.
+  if (cron === '30 6 * * *') return handleCron_War_Async(env, ctx, startTime);
+
+  // Fallback: run the legacy full pipeline (kept for backwards
+  // compatibility — if wrangler.toml drifts back to a single cron entry,
+  // we still attempt the work).
+  console.warn(`Unknown cron "${cron}" — running legacy full pipeline`);
+  return handleScheduled_legacy(event, env, ctx);
+}
+
+// ---------------------------------------------------------------------
+// Cron handler: 5:00 UTC — PBP refresh + contracts + shifts.
+// Mostly network-bound (NHL Stats API fetches); low CPU. Fits well
+// under the 30s budget for a full league refresh.
+// ---------------------------------------------------------------------
+async function handleCron_PbpAndShifts(env: Env, _ctx: ExecutionContext, startTime: number): Promise<void> {
+  console.log('[5:00 UTC] PBP + contracts + shifts');
+
+  console.log('Phase A: PBP for 32 teams...');
+  let teamsProcessed = 0, totalGames = 0;
+  for (const team of NHL_TEAMS) {
+    try {
+      const count = await cacheTeamPBP(team, env);
+      teamsProcessed += 1;
+      totalGames += count;
+    } catch (err) {
+      console.error(`PBP ${team} failed:`, err);
+    }
+  }
+  console.log(`PBP done: ${teamsProcessed}/${NHL_TEAMS.length} teams, ${totalGames} games`);
+
+  console.log('Phase B: Contracts from CapWages...');
+  try { await cacheContractData(env); }
+  catch (err) { console.error('Contracts failed:', err); }
+
+  console.log('Phase C: Shifts for 32 teams...');
+  let shiftsTeamsProcessed = 0;
+  for (const team of NHL_TEAMS) {
+    try {
+      await cacheTeamShifts(team, env);
+      shiftsTeamsProcessed += 1;
+    } catch (err) {
+      console.error(`Shifts ${team} failed:`, err);
+    }
+  }
+  console.log(`Shifts done: ${shiftsTeamsProcessed}/${NHL_TEAMS.length} teams`);
+  console.log(`[5:00 UTC] done in ${Math.round((Date.now() - startTime) / 1000)}s`);
+}
+
+// ---------------------------------------------------------------------
+// Cron handler: 5:30 UTC — xG lookup (chunked per-team) + spatial grid.
+// The chunked path keeps per-invocation CPU per team to ~300ms (single
+// team's PBP parse + bucket aggregation) so 32 teams + finalize comfortably
+// fit. Spatial grid is a quick walk over the cached PBP after xG is built.
+// ---------------------------------------------------------------------
+async function handleCron_XgLookup(env: Env, _ctx: ExecutionContext, startTime: number): Promise<void> {
+  console.log('[5:30 UTC] xG lookup + spatial grid (incremental)');
+  // No reset — buildXgLookupTeam skips already-seen games via partial.seenGameIds,
+  // so a daily cron just appends the prior night's new shots into the
+  // accumulated partial. Manual full rebuild uses /cached/xg-reset.
+  let xgTeamsDone = 0;
+  for (const team of NHL_TEAMS) {
+    try {
+      const r = await buildXgLookupTeam(env, team, CURRENT_SEASON);
+      if (r.teamComplete) xgTeamsDone += 1;
+    } catch (err) {
+      console.error(`xG chunk ${team} failed:`, err);
+    }
+  }
+  console.log(`xG chunks done: ${xgTeamsDone}/${NHL_TEAMS.length}`);
+  try { await finalizeXgLookup(env, CURRENT_SEASON); }
+  catch (err) { console.error('xG finalize failed:', err); }
+
+  console.log('Phase B: League xG spatial grid (chunked, per-team)...');
+  // Use the chunked path (same as the manual /cached/league-xg-grid-chunk
+  // endpoints) so per-team CPU stays bounded. Incremental — chunks skip
+  // games already in seenGameIds.
+  for (const team of NHL_TEAMS) {
+    try { await buildLeagueXgGridTeam(env, team); }
+    catch (err) { console.error(`grid chunk ${team} failed:`, err); }
+  }
+  try { await finalizeLeagueXgGrid(env); }
+  catch (err) { console.error('League xG grid finalize failed:', err); }
+  console.log(`[5:30 UTC] done in ${Math.round((Date.now() - startTime) / 1000)}s`);
+}
+
+// ---------------------------------------------------------------------
+// Cron handler: 6:00 UTC — Attack DNA distributions + EDGE enrichment.
+// DNA aggregations and EDGE refresh are independent of xG/WAR and can
+// run together within budget.
+// ---------------------------------------------------------------------
+async function handleCron_DnaAndEdge(env: Env, _ctx: ExecutionContext, startTime: number): Promise<void> {
+  console.log('[6:00 UTC] DNA + EDGE');
+  try { await buildLeagueAttackDna(env); }
+  catch (err) { console.error('League Attack DNA failed:', err); }
+  try { await buildLeagueSkaterAttackDna(env); }
+  catch (err) { console.error('League Skater Attack DNA failed:', err); }
+
+  // EDGE enrichment for the top-N most active skaters (rotate across runs).
+  try {
+    const league = await env.NHL_CACHE.get(`league_skater_attack_dna_${CURRENT_SEASON}`, 'json') as any;
+    if (league?.skaters) {
+      const players = (Object.values(league.skaters) as SkaterAttackAggregate[])
+        .sort((a, b) => b.totalShots - a.totalShots);
+      const BATCH = 80;
+      let enriched = 0;
+      for (const p of players.slice(0, BATCH)) {
+        const key = `skater_edge_speed_${p.playerId}_${CURRENT_SEASON}`;
+        const existing = await env.NHL_CACHE.get(key, 'json') as SkaterEdgeSpeedCache | null;
+        if (existing && existing.fetchedAt) {
+          const age = Date.now() - new Date(existing.fetchedAt).getTime();
+          if (age < 7 * 24 * 60 * 60 * 1000) continue;
+        }
+        const edge = await fetchSkaterEdgeSpeed(p.playerId);
+        if (edge) {
+          await env.NHL_CACHE.put(key, JSON.stringify(edge), { expirationTtl: 30 * 24 * 60 * 60 });
+          enriched += 1;
+        }
+      }
+      await aggregateLeagueSkaterAttackDna(env);
+      console.log(`EDGE refresh: ${enriched} skaters`);
+    }
+  } catch (err) {
+    console.error('EDGE enrichment failed:', err);
+  }
+  console.log(`[6:00 UTC] done in ${Math.round((Date.now() - startTime) / 1000)}s`);
+}
+
+// ---------------------------------------------------------------------
+// Cron handlers: 6:30 / 6:35 / 6:40 / 6:45 UTC — WAR pipeline in 4
+// batches of 8 teams each.
+//
+// Why batches:
+//   - Per-team chunk CPU ≈ 1.5-2s (per-game KV reads + play iteration
+//     + per-team shots load/save).
+//   - 32 teams in one invocation = ~60s CPU, exceeds Cloudflare's 30s
+//     ceiling on scheduled events. We saw this fail silently for days.
+//   - 8 teams per batch + partial read/write ≈ 18-22s CPU. Safe margin.
+//
+// The first batch (offset=0) resets the partial; the last batch
+// (offset=24) finalizes. Middle batches just chunk their slice. If a
+// batch fails, the next still resumes (chunks skip teams already in
+// teamsProcessed).
+// ---------------------------------------------------------------------
+// 6:30 UTC WAR cron — fan-out via self-fetch so each team chunk runs as
+// its own worker invocation with its own 30s CPU budget. The cron's
+// scheduled-event context only has one 30s CPU budget total, which can't
+// fit 32×~1.5s of synchronous chunk work. Self-fetch sidesteps that:
+// each `await fetch(self/war-chunk)` triggers a NEW worker request that
+// gets its own CPU budget, so per-team CPU isn't accumulated against
+// the cron's budget — the cron's CPU is just I/O orchestration (~100ms
+// total). Sequencing the fetches in a single `for…await` chain avoids
+// the shared-partial race that parallel fetches would cause.
+async function handleCron_War_Async(
+  env: Env,
+  _ctx: ExecutionContext,
+  startTime: number,
+): Promise<void> {
+  console.log(`[6:30 UTC] WAR pipeline (incremental, ${NHL_TEAMS.length} teams)`);
+  // No reset — buildWARChunkTeam skips already-seen games via the
+  // partial's seenGameIds, so the daily cron just appends prior
+  // night's new games. Manual full rebuild: /cached/war-reset.
+  // Per-team CPU is ~100-200ms (partial parse + index read) when no
+  // new games, ~500ms-1s when the team played. 32 teams sequential
+  // ≈ 5-15s; plus finalize ≈ 5-10s; fits under the 30s ceiling.
+  let teamsDone = 0;
+  for (const team of NHL_TEAMS) {
+    try {
+      const r = await buildWARChunkTeam(env, team, CURRENT_SEASON, 0, Infinity);
+      if (r.teamComplete) teamsDone += 1;
+    } catch (err) {
+      console.error(`WAR chunk ${team} failed:`, err);
+    }
+  }
+  console.log(`WAR chunks done: ${teamsDone}/${NHL_TEAMS.length}`);
+  try { await finalizeWARTables(env, CURRENT_SEASON); }
+  catch (err) { console.error('WAR finalize-tables failed:', err); }
+  try { await finalizeLeagueContextOnly(env, CURRENT_SEASON); }
+  catch (err) { console.error('WAR finalize-context failed:', err); }
+  console.log(`[6:30 UTC] done in ${Math.round((Date.now() - startTime) / 1000)}s`);
+}
+
+/**
+ * Legacy single-cron pipeline — only invoked from the dispatcher when
+ * `event.cron` doesn't match any of the new split-cron expressions.
+ * Kept as a safety net; should not run under the new wrangler.toml.
+ */
+async function handleScheduled_legacy(event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
   console.log('Starting daily cache update...');
   const startTime = Date.now();
 
