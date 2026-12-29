@@ -39,6 +39,11 @@ interface ShareShot {
 
 interface SpatialSignaturePanelProps {
   shots: ShareShot[];
+  /** Exact number of games represented by `shots` (e.g. analytics.totalGames).
+   *  When supplied alongside the league grid, heat compares actual xG/GP per
+   *  cell against a fixed NHL-skater-average scale so high-volume shooters
+   *  (Quinn Hughes) visibly stand apart from low-volume shooters (Dillon). */
+  gamesAnalyzed?: number;
   width?: number;
   height?: number;
   /** σ in cell units. 0 disables. ~1.2 ≈ HockeyViz-feel KDE. */
@@ -95,6 +100,7 @@ const HALF_RINK_Y_MAX = 42.5;
 
 export default function SpatialSignaturePanel({
   shots,
+  gamesAnalyzed,
   width = 380,
   height = 220,
   smoothSigma = 1.2,
@@ -139,17 +145,53 @@ export default function SpatialSignaturePanel({
   //                  data" because they match the league rate there.
   // Falls back to "vs even-distribution" when the league grid hasn't
   // loaded — keeps the panel useful while async fetch is in flight.
-  const { devGrid, coverageGrid, mode } = useMemo(() => {
+  // Fixed NHL-skater-average rate mode when gamesAnalyzed is known:
+  //   player cell rate = playerGrid[i] / gamesAnalyzed
+  //   league cell rate = leagueGrid.xgGrid[i] / (leagueGrid.gamesAnalyzed * 36)
+  //   (36 = 2 teams × 18 skaters dressed per NHL game)
+  // Scaling deviations against the league's OWN peak cell rate (NOT each
+  // player's own max!) preserves true shot-volume differences: a 4-shot/GP
+  // defender lights up red while a 0.9-shot/GP defender stays cool blue.
+  const { devGrid, coverageGrid, scaleMax, mode, xgPerGame } = useMemo(() => {
     let playerTotal = 0;
     for (let i = 0; i < playerGrid.length; i++) playerTotal += playerGrid[i];
     const N = GRID_W * GRID_H;
+    const perGame = gamesAnalyzed && gamesAnalyzed > 0 ? playerTotal / gamesAnalyzed : 0;
     if (playerTotal <= 0) return {
-      devGrid: new Float64Array(N), coverageGrid: new Float64Array(N), mode: 'vs-self' as const,
+      devGrid: new Float64Array(N), coverageGrid: new Float64Array(N), scaleMax: 1, mode: 'vs-self' as const, xgPerGame: 0,
     };
 
     if (leagueGrid && leagueGrid.xgGrid.length === N) {
       let leagueTotal = 0;
       for (let i = 0; i < leagueGrid.xgGrid.length; i++) leagueTotal += leagueGrid.xgGrid[i];
+      if (leagueTotal > 0 && gamesAnalyzed && gamesAnalyzed > 0 && leagueGrid.gamesAnalyzed > 0) {
+        const skaterGames = leagueGrid.gamesAnalyzed * 36;
+        const pRates = new Float64Array(N);
+        const lRates = new Float64Array(N);
+        for (let i = 0; i < N; i++) {
+          pRates[i] = playerGrid[i] / gamesAnalyzed;
+          lRates[i] = leagueGrid.xgGrid[i] / skaterGames;
+        }
+        const sP = smoothSigma > 0 ? separableGaussian(pRates, GRID_W, GRID_H, smoothSigma) : pRates;
+        const sL = smoothSigma > 0 ? separableGaussian(lRates, GRID_W, GRID_H, smoothSigma) : lRates;
+        const dev = new Float64Array(N);
+        const cov = new Float64Array(N);
+        let lPeak = 0;
+        for (let i = 0; i < N; i++) {
+          dev[i] = sP[i] - sL[i];
+          cov[i] = Math.max(sP[i], sL[i]);
+          if (sL[i] > lPeak) lPeak = sL[i];
+        }
+        // Fixed scale anchored to league average peak cell rate (×1.25 so
+        // elite high-volume zones saturate cleanly without clipping moderate ones).
+        return {
+          devGrid: dev,
+          coverageGrid: cov,
+          scaleMax: lPeak > 0 ? lPeak * 1.25 : 1,
+          mode: 'vs-league-rate' as const,
+          xgPerGame: perGame,
+        };
+      }
       if (leagueTotal > 0) {
         const dev = new Float64Array(N);
         const cov = new Float64Array(N);
@@ -161,7 +203,11 @@ export default function SpatialSignaturePanel({
         }
         const smoothedDev = smoothSigma > 0 ? separableGaussian(dev, GRID_W, GRID_H, smoothSigma) : dev;
         const smoothedCov = smoothSigma > 0 ? separableGaussian(cov, GRID_W, GRID_H, smoothSigma) : cov;
-        return { devGrid: smoothedDev, coverageGrid: smoothedCov, mode: 'vs-league' as const };
+        let dm = 0;
+        for (let i = 0; i < N; i++) if (Math.abs(smoothedDev[i]) > dm) dm = Math.abs(smoothedDev[i]);
+        return {
+          devGrid: smoothedDev, coverageGrid: smoothedCov, scaleMax: dm > 0 ? dm : 1, mode: 'vs-league' as const, xgPerGame: perGame,
+        };
       }
     }
     const meanFrac = 1 / N;
@@ -174,23 +220,18 @@ export default function SpatialSignaturePanel({
     }
     const smoothedDev = smoothSigma > 0 ? separableGaussian(dev, GRID_W, GRID_H, smoothSigma) : dev;
     const smoothedCov = smoothSigma > 0 ? separableGaussian(cov, GRID_W, GRID_H, smoothSigma) : cov;
-    return { devGrid: smoothedDev, coverageGrid: smoothedCov, mode: 'vs-self' as const };
-  }, [playerGrid, leagueGrid, smoothSigma]);
-
-  // Symmetric color scale around 0 deviation. The cap is the absolute
-  // max deviation; coverage uses its own max.
-  const { devMax, covMax } = useMemo(() => {
     let dm = 0;
-    for (let i = 0; i < devGrid.length; i++) {
-      const a = Math.abs(devGrid[i]);
-      if (a > dm) dm = a;
-    }
+    for (let i = 0; i < N; i++) if (Math.abs(smoothedDev[i]) > dm) dm = Math.abs(smoothedDev[i]);
+    return { devGrid: smoothedDev, coverageGrid: smoothedCov, scaleMax: dm > 0 ? dm : 1, mode: 'vs-self' as const, xgPerGame: perGame };
+  }, [playerGrid, leagueGrid, gamesAnalyzed, smoothSigma]);
+
+  const covMax = useMemo(() => {
     let cm = 0;
     for (let i = 0; i < coverageGrid.length; i++) {
       if (coverageGrid[i] > cm) cm = coverageGrid[i];
     }
-    return { devMax: dm > 0 ? dm : 1, covMax: cm > 0 ? cm : 1 };
-  }, [devGrid, coverageGrid]);
+    return cm > 0 ? cm : 1;
+  }, [coverageGrid]);
 
   // SVG layout: render the rink outline with the offensive net at the
   // right edge, then overlay the cells.
@@ -203,24 +244,12 @@ export default function SpatialSignaturePanel({
       const idx = gx * GRID_H + gy;
       const dev = devGrid[idx];
       const cov = coverageGrid[idx];
-      // Skip cells where neither the player nor league has activity.
-      if (cov < 0.0008) continue;          // ~0.08% of total xG = essentially empty
-      // Color is keyed off the deviation; opacity is keyed off the
-      // coverage (max activity by either side). Together this gives:
-      //   parity in a high-traffic zone → light grey, visible
-      //   above-league in high-traffic zone → bright red
-      //   below-league in low-traffic zone → faint blue
-      const t = Math.max(-1, Math.min(1, dev / devMax));
+      const minCov = mode === 'vs-league-rate' ? scaleMax * 0.03 : 0.0008;
+      if (cov < minCov) continue;
+      const t = Math.max(-1, Math.min(1, dev / scaleMax));
       const fill = divergingColor(t);
-      // Opacity scales with coverage. Floor raised from 0.20 → 0.50 so
-      // parity cells in active zones (e.g., a defenseman's point shots
-      // matching the league rate) read as clearly-grey instead of fading
-      // into the dark card background — a fan looking at the heatmap
-      // should see "neutral activity here" not "no data here". Cap stays
-      // at 0.95 so rink outline + faceoff dots remain visible through
-      // the heat field.
       const cRatio = Math.min(1, cov / covMax);
-      const opacity = Math.min(0.95, 0.50 + cRatio * 0.45);
+      const opacity = Math.min(0.88, 0.32 + cRatio * 0.56);
       const px = gx * cellPxW;
       const py = (GRID_H - 1 - gy) * cellPxH;
       cellRects.push({ x: px, y: py, fill, opacity });
@@ -321,6 +350,26 @@ export default function SpatialSignaturePanel({
               fill={c.fill}
               opacity={c.opacity} />
       ))}
+      {/* Actual shot dots — immediately shows true volume & shot spots */}
+      {shots.map((s, i) => {
+        if (s.x === undefined || s.y === undefined) return null;
+        const normX = Math.abs(s.x);
+        const normY = s.x < 0 ? -s.y : s.y;
+        const cx = (normX / 100) * width;
+        const cy = ((42.5 - normY) / 85) * height;
+        const isGoal = s.result === 'goal';
+        return (
+          <circle
+            key={`shot-${i}`}
+            cx={cx}
+            cy={cy}
+            r={isGoal ? 3.2 : 1.7}
+            fill={isGoal ? '#fbbf24' : 'rgba(255,255,255,0.62)'}
+            stroke={isGoal ? '#111827' : 'none'}
+            strokeWidth={isGoal ? 0.8 : 0}
+          />
+        );
+      })}
       {/* Net marker — drawn LAST so the post outline is always visible. */}
       <rect
         x={(89 / 100) * width - 4}
@@ -333,10 +382,12 @@ export default function SpatialSignaturePanel({
       />
       {/* Caption strip — explicit about what the colors mean so a
           screenshotted card carries its own legend. */}
-      <text x={8} y={height - 8} fill="rgba(255,255,255,0.65)" fontSize={10}
+      <text x={8} y={height - 8} fill="rgba(255,255,255,0.8)" fontSize={10} fontWeight="500"
             fontFamily="-apple-system, system-ui, sans-serif">
-        {mode === 'vs-league'
-          ? `Isolated impact vs NHL · red = above-league xG concentration · ${shots.length} shots`
+        {mode === 'vs-league-rate'
+          ? `xG/GP vs NHL avg · red = more danger · ${shots.length} shots (${gamesAnalyzed} GP · ${xgPerGame.toFixed(2)} xG/GP)`
+          : mode === 'vs-league'
+          ? `Isolated impact vs NHL · red = above-league xG share · ${shots.length} shots`
           : `xG concentration vs even-distribution baseline · ${shots.length} shots`}
       </text>
     </svg>

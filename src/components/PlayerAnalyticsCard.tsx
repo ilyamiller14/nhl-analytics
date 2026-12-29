@@ -218,11 +218,11 @@ function getArchetype(axes: DNAAxis[], isDefenseman: boolean): string {
 }
 
 function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: string }) {
-  const size = 160;
-  const cx = size / 2;
-  const cy = 70; // offset up slightly to leave room for label
-  const r = 46;
-  const refR = r * 0.5; // 50th percentile reference
+  const width = 260;
+  const height = 188;
+  const cx = width / 2;
+  const cy = 92;
+  const r = 58;
 
   // 4 axis directions: top, right, bottom, left
   const dirs = [
@@ -232,72 +232,103 @@ function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: strin
     { dx: -1, dy: 0 },  // left
   ];
 
+  const diamondAt = (pct: number) =>
+    dirs.map(d => `${cx + d.dx * r * (pct / 100)},${cy + d.dy * r * (pct / 100)}`).join(' ');
+
   const points = axes.map((axis, i) => {
-    const scale = Math.min(axis.value, 99) / 100;
+    const scale = Math.min(Math.max(axis.value, 2), 99) / 100;
     return {
       x: cx + dirs[i].dx * r * scale,
       y: cy + dirs[i].dy * r * scale,
     };
   });
 
-  const refPoints = dirs.map(d => ({
-    x: cx + d.dx * refR,
-    y: cy + d.dy * refR,
-  }));
-
   const polygon = points.map(p => `${p.x},${p.y}`).join(' ');
-  const refPolygon = refPoints.map(p => `${p.x},${p.y}`).join(' ');
+  const pctColor = (v: number) => v >= 65 ? '#34d399' : v < 40 ? '#f87171' : '#e2e8f0';
 
-  // Label positions (pushed outward from axis endpoints)
-  const labelOffset = 10;
+  const labelOffset = 14;
   const labels = axes.map((axis, i) => ({
     text: axis.label,
+    pctText: `${Math.round(axis.value)}th`,
+    value: axis.value,
     x: cx + dirs[i].dx * (r + labelOffset),
     y: cy + dirs[i].dy * (r + labelOffset),
     anchor: i === 1 ? 'start' : i === 3 ? 'end' : 'middle',
     baseline: i === 0 ? 'auto' : i === 2 ? 'hanging' : 'middle',
-    value: axis.value,
   }));
 
   return (
     <div className="player-dna-container">
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{ overflow: 'visible' }}>
+      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ overflow: 'visible', maxWidth: '100%', height: 'auto' }}>
+        {/* Shaded peer-average band (25th–75th percentile ring) */}
+        <polygon points={diamondAt(75)} fill="rgba(148,163,184,0.14)" stroke="rgba(148,163,184,0.28)" strokeWidth={1} />
+        <polygon points={diamondAt(25)} fill="#0f1218" stroke="rgba(148,163,184,0.18)" strokeWidth={0.8} />
+        {/* Outer 100th boundary */}
+        <polygon points={diamondAt(100)} fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth={1} />
         {/* Axis lines */}
         {dirs.map((d, i) => (
           <line
             key={i}
             x1={cx} y1={cy}
             x2={cx + d.dx * r} y2={cy + d.dy * r}
-            stroke="rgba(255,255,255,0.15)" strokeWidth={1}
+            stroke="rgba(255,255,255,0.2)" strokeWidth={1}
           />
         ))}
-        {/* 50th percentile reference diamond */}
-        <polygon points={refPolygon} fill="none" stroke="rgba(255,255,255,0.2)" strokeWidth={1} strokeDasharray="3,3" />
-        {/* Outer boundary diamond */}
+        {/* Prominent 50th-percentile average diamond */}
         <polygon
-          points={dirs.map(d => `${cx + d.dx * r},${cy + d.dy * r}`).join(' ')}
-          fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth={1}
+          points={diamondAt(50)}
+          fill="none"
+          stroke="rgba(226,232,240,0.6)"
+          strokeWidth={1.3}
+          strokeDasharray="4,3"
         />
+        <text
+          x={cx + r * 0.31}
+          y={cy - r * 0.24}
+          fill="rgba(226,232,240,0.72)"
+          fontSize="8.5"
+          fontWeight="600"
+          fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+        >
+          50th
+        </text>
         {/* Player polygon */}
-        <polygon points={polygon} fill="rgba(59,130,246,0.25)" stroke="#3b82f6" strokeWidth={1.5} />
+        <polygon points={polygon} fill="rgba(56,189,248,0.30)" stroke="#38bdf8" strokeWidth={2.2} />
         {/* Dots at vertices */}
         {points.map((p, i) => (
-          <circle key={i} cx={p.x} cy={p.y} r={2.5} fill="#3b82f6" />
+          <circle key={i} cx={p.x} cy={p.y} r={3.5} fill="#38bdf8" stroke="#0f1218" strokeWidth={1} />
         ))}
-        {/* Axis labels */}
+        {/* Axis labels + exact percentile value */}
         {labels.map((l, i) => (
-          <text
-            key={i} x={l.x} y={l.y}
-            textAnchor={l.anchor as any}
-            dominantBaseline={l.baseline as any}
-            fill="rgba(255,255,255,0.85)" fontSize="10" fontWeight="600"
-            fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-          >
-            {l.text}
-          </text>
+          <g key={i}>
+            <text
+              x={l.x}
+              y={i === 0 ? l.y - 11 : i === 2 ? l.y + 1 : l.y - 6}
+              textAnchor={l.anchor as any}
+              dominantBaseline={l.baseline as any}
+              fill="rgba(255,255,255,0.95)"
+              fontSize="11.5"
+              fontWeight="700"
+              fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+            >
+              {l.text}
+            </text>
+            <text
+              x={l.x}
+              y={i === 0 ? l.y + 1 : i === 2 ? l.y + 14 : l.y + 7}
+              textAnchor={l.anchor as any}
+              dominantBaseline={l.baseline as any}
+              fill={pctColor(l.value)}
+              fontSize="10.5"
+              fontWeight="700"
+              fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+            >
+              {l.pctText}
+            </text>
+          </g>
         ))}
       </svg>
-      <div className="dna-archetype">{archetype}</div>
+      <div className="dna-archetype">{archetype} <span style={{ opacity: 0.6, fontWeight: 500 }}>· band = 25th–75th pctile</span></div>
     </div>
   );
 }
@@ -823,6 +854,7 @@ export default function PlayerAnalyticsCard({
                       <div className="share-sidebar-block share-spatial-panel">
                         <SpatialSignaturePanel
                           shots={shotsToShow!}
+                          gamesAnalyzed={analytics?.totalGames}
                           width={400}
                           height={220}
                           smoothSigma={1.4}
@@ -1019,6 +1051,7 @@ export default function PlayerAnalyticsCard({
                 <div className="shot-map-container">
                   <SpatialSignaturePanel
                     shots={shotsToShow}
+                    gamesAnalyzed={analytics?.totalGames}
                     width={380}
                     height={170}
                     smoothSigma={1.2}
