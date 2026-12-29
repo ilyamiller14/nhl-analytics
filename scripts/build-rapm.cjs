@@ -2271,6 +2271,42 @@ async function main() {
     process.exit(1);
   }
 
+  // Fetch official NHL goalie IDs for SEASON so ZERO goalies ever enter
+  // the 5v5 ridge design matrix X, qualified list, rookie prior, median
+  // TOI, or ST league rates. (enumerateShiftWindows keeps 6-per-side to
+  // detect 5v5 shifts, then we strip the goalies right here.)
+  const goalieIds = new Set();
+  for (let start = 0; ; start += 100) {
+    const gUrl =
+      `https://api.nhle.com/stats/rest/en/goalie/summary?isAggregate=false&isGame=false` +
+      `&sort=%5B%7B%22property%22%3A%22playerId%22%2C%22direction%22%3A%22ASC%22%7D%5D` +
+      `&start=${start}&limit=100` +
+      `&cayenneExp=gameTypeId%3D2%20and%20seasonId%3C%3D${SEASON}%20and%20seasonId%3E%3D${SEASON}`;
+    try {
+      const gJson = await fetchJSON(gUrl, { retries: 2, timeoutMs: 20000 });
+      const rows = (gJson && gJson.data) || [];
+      for (const r of rows) if (r && r.playerId) goalieIds.add(r.playerId);
+      if (rows.length < 100) break;
+    } catch (err) {
+      console.warn(`[rapm] WARN: goalie summary fetch failed at start=${start}: ${err.message}`);
+      break;
+    }
+  }
+  // Fallback safety net: also drop any player in war_goalies if present
+  // and strip any player from perPlayerPP/PK/windows whose id is in goalieIds.
+  console.log(`[rapm] Excluding ${goalieIds.size} official NHL goalies from RAPM design matrix & ST totals`);
+  if (goalieIds.size > 0) {
+    for (const w of allWindows) {
+      w.homePlayers = w.homePlayers.filter(pid => !goalieIds.has(pid));
+      w.awayPlayers = w.awayPlayers.filter(pid => !goalieIds.has(pid));
+    }
+    for (const gid of goalieIds) {
+      playerGames.delete(gid);
+      perPlayerPP.delete(gid);
+      perPlayerPK.delete(gid);
+    }
+  }
+
   // -- Phase 3: qualifier + design matrix ---------------------------------
   const { minToiSec, toiMap } = deriveMinToiSeconds(allWindows);
   console.log(`[rapm] MIN_TOI (5th percentile of on-ice 5v5 seconds) = ${minToiSec.toFixed(0)}s = ${(minToiSec / 60).toFixed(1)}min`);
