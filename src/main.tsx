@@ -6,6 +6,15 @@ import './styles/shared.css'
 import App from './App.tsx'
 import { initEmpiricalXgModel } from './services/empiricalXgModel'
 
+// Auto-reload once when a user's open tab hits a stale hashed chunk after a deploy.
+window.addEventListener('vite:preloadError', (event) => {
+  const key = 'vite_preload_reload';
+  if (sessionStorage.getItem(key)) return;
+  sessionStorage.setItem(key, '1');
+  event.preventDefault();
+  window.location.reload();
+});
+
 // Kick off the empirical xG lookup load as early as possible so per-shot
 // xG calls throughout the app can resolve to real empirical goal rates.
 initEmpiricalXgModel().catch((err) => {
