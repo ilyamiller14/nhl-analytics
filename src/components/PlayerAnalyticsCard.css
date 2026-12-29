@@ -22,7 +22,7 @@
      downloaded image (no responsive restructuring). */
   width: 100%;
   max-width: 1080px;
-  aspect-ratio: 1 / 1;
+  aspect-ratio: 1080 / 760;
   margin: 0 auto;
   background: linear-gradient(
     145deg,
@@ -741,7 +741,7 @@
    the row taller than its flex-1 allotment.
    ============================================================ */
 .bottom-war-full .share-sidebar-stack {
-  flex: 0 1 320px;
+  flex: 0 1 350px;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -765,9 +765,9 @@
   align-items: center;
 }
 .bottom-war-full .share-sidebar-stack .share-dna-slot .player-dna-container svg {
-  width: min(220px, 100%);
+  width: min(320px, 100%);
   height: auto;
-  max-height: 180px;
+  max-height: 205px;
 }
 .bottom-war-full .share-sidebar-stack .share-dna-slot .dna-archetype {
   font-size: 0.85rem;

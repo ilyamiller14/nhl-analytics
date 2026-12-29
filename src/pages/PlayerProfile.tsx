@@ -298,7 +298,7 @@ function PlayerProfile() {
       // (16:9) which letterboxed with large vertical dead zones in chat
       // previews, making the content appear tiny unless tapped open.
       const SHARE_CARD_WIDTH = 1080;
-      const SHARE_CARD_HEIGHT = 1080;
+      const SHARE_CARD_HEIGHT = 760;
       const original = cardRef.current;
 
       // index.css has `@media (max-width: 768px) { html { font-size: 14px } }`
@@ -344,26 +344,17 @@ function PlayerProfile() {
         // footer + padding) so the WAR breakdown bars + sidebar render at
         // their tuned aspect without growing to fill space the strip
         // claims.
-        `[data-share-capture-target] .bottom-war-full{max-height:340px !important;height:340px !important;align-items:stretch !important;overflow:hidden !important;flex:0 0 340px !important}` +
+        `[data-share-capture-target] .bottom-war-full{max-height:410px !important;height:410px !important;align-items:stretch !important;overflow:hidden !important;flex:0 0 410px !important}` +
         `[data-share-capture-target] .bottom-war-full .share-war-breakdown{height:100% !important;flex:3 1 600px !important}` +
         `[data-share-capture-target] .bottom-war-full .share-war-breakdown .war-break{height:100% !important}` +
         `[data-share-capture-target] .share-war-breakdown svg{max-height:none !important;height:100% !important;width:100% !important}` +
-        // Sidebar gets a fixed ~320px width, holds DNA radar + shot
-        // heatmap. Heatmap is capped so it can't stretch vertically when
-        // bottom-war-full has spare room.
-        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack{flex:0 0 320px !important;width:320px !important;max-width:320px !important;height:100% !important;overflow:hidden !important;gap:0.5rem !important}` +
-        // DNA radar needs ~200px vertical so its axis labels (Scoring on
-        // top, Two-Way on bottom, both positioned at viewBox edge) clear
-        // the SVG bounds. At <180px the top "Scoring" label clips off
-        // when the sidebar-stack's overflow:hidden cuts at the slot
-        // boundary. Fixed allocation; heatmap takes whatever remains.
-        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-dna-slot{flex:0 0 200px !important;height:200px !important;min-height:200px !important;overflow:visible !important}` +
-        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-dna-slot .player-dna-container svg{width:auto !important;height:140px !important;max-height:140px !important;overflow:visible !important}` +
+        // Sidebar widened to 350px now that the 3-year strip is gone so
+        // the DNA radar labels stay crisp and legible at mobile preview scale.
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack{flex:0 0 350px !important;width:350px !important;max-width:350px !important;height:100% !important;overflow:hidden !important;gap:0.5rem !important}` +
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-dna-slot{flex:0 0 220px !important;height:220px !important;min-height:220px !important;overflow:visible !important}` +
+        `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-dna-slot .player-dna-container svg{width:100% !important;height:auto !important;max-height:192px !important;overflow:visible !important}` +
         `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-spatial-panel{flex:1 1 auto !important;max-height:none !important;overflow:hidden !important}` +
         `[data-share-capture-target] .bottom-war-full .share-sidebar-stack .share-spatial-panel svg{width:100% !important;height:100% !important;max-height:100% !important;display:block !important}` +
-        // 3-year WAR strip row — fixed height under bottom-war-full,
-        // above the footer.
-        `[data-share-capture-target] .share-war-history{flex:0 0 auto !important;margin-top:0.75rem !important;padding:0.75rem 1rem !important}` +
         // Size bump: the card's base design was 16:9 1200×675; at 1080×1080
         // there's more vertical budget, so upsize the hero elements so
         // they read clearly in a small preview thumbnail.
@@ -410,7 +401,7 @@ function PlayerProfile() {
       // double-scale the card on mobile and break the 1080×1080 target.
       clone.style.removeProperty('zoom');
       cardEl.setAttribute('data-share-capture-target', 'true');
-      cardEl.style.setProperty('aspect-ratio', '1 / 1', 'important');
+      cardEl.style.setProperty('aspect-ratio', '1080 / 760', 'important');
       cardEl.style.setProperty('width', `${SHARE_CARD_WIDTH}px`, 'important');
       cardEl.style.setProperty('min-width', `${SHARE_CARD_WIDTH}px`, 'important');
       cardEl.style.setProperty('max-width', `${SHARE_CARD_WIDTH}px`, 'important');
@@ -1181,7 +1172,7 @@ function PlayerProfile() {
                   <span className="share-callout-badge">SOCIAL READY</span>
                   <h3 className="share-callout-title">Shareable Player Analytics Card</h3>
                   <p className="share-callout-desc">
-                    Ready-to-post 1080×1080 graphic with speed percentiles, WAR impacts, and luck index.
+                    Ready-to-post 1080×760 graphic with speed percentiles, WAR impacts, and luck index.
                   </p>
                 </div>
                 <button

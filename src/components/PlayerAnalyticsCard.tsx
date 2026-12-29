@@ -217,11 +217,11 @@ function getArchetype(axes: DNAAxis[], isDefenseman: boolean): string {
 }
 
 function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: string }) {
-  const width = 260;
-  const height = 188;
+  const width = 300;
+  const height = 192;
   const cx = width / 2;
-  const cy = 92;
-  const r = 58;
+  const cy = 96;
+  const r = 56;
 
   // 4 axis directions: top, right, bottom, left
   const dirs = [
@@ -260,53 +260,53 @@ function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: strin
     <div className="player-dna-container">
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ overflow: 'visible', maxWidth: '100%', height: 'auto' }}>
         {/* Shaded peer-average band (25th–75th percentile ring) */}
-        <polygon points={diamondAt(75)} fill="rgba(148,163,184,0.14)" stroke="rgba(148,163,184,0.28)" strokeWidth={1} />
-        <polygon points={diamondAt(25)} fill="#0f1218" stroke="rgba(148,163,184,0.18)" strokeWidth={0.8} />
+        <polygon points={diamondAt(75)} fill="rgba(148,163,184,0.16)" stroke="rgba(148,163,184,0.34)" strokeWidth={1.1} />
+        <polygon points={diamondAt(25)} fill="#0f1218" stroke="rgba(148,163,184,0.22)" strokeWidth={0.9} />
         {/* Outer 100th boundary */}
-        <polygon points={diamondAt(100)} fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth={1} />
+        <polygon points={diamondAt(100)} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth={1.1} />
         {/* Axis lines */}
         {dirs.map((d, i) => (
           <line
             key={i}
             x1={cx} y1={cy}
             x2={cx + d.dx * r} y2={cy + d.dy * r}
-            stroke="rgba(255,255,255,0.2)" strokeWidth={1}
+            stroke="rgba(255,255,255,0.22)" strokeWidth={1.1}
           />
         ))}
         {/* Prominent 50th-percentile average diamond */}
         <polygon
           points={diamondAt(50)}
           fill="none"
-          stroke="rgba(226,232,240,0.6)"
-          strokeWidth={1.3}
+          stroke="rgba(226,232,240,0.72)"
+          strokeWidth={1.5}
           strokeDasharray="4,3"
         />
         <text
-          x={cx + r * 0.31}
-          y={cy - r * 0.24}
-          fill="rgba(226,232,240,0.72)"
-          fontSize="8.5"
-          fontWeight="600"
+          x={cx + r * 0.30}
+          y={cy - r * 0.25}
+          fill="rgba(241,245,249,0.9)"
+          fontSize="11"
+          fontWeight="700"
           fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
         >
           50th
         </text>
         {/* Player polygon */}
-        <polygon points={polygon} fill="rgba(56,189,248,0.30)" stroke="#38bdf8" strokeWidth={2.2} />
+        <polygon points={polygon} fill="rgba(56,189,248,0.32)" stroke="#38bdf8" strokeWidth={2.5} />
         {/* Dots at vertices */}
         {points.map((p, i) => (
-          <circle key={i} cx={p.x} cy={p.y} r={3.5} fill="#38bdf8" stroke="#0f1218" strokeWidth={1} />
+          <circle key={i} cx={p.x} cy={p.y} r={4} fill="#38bdf8" stroke="#0f1218" strokeWidth={1.2} />
         ))}
         {/* Axis labels + exact percentile value */}
         {labels.map((l, i) => (
           <g key={i}>
             <text
               x={l.x}
-              y={i === 0 ? l.y - 11 : i === 2 ? l.y + 1 : l.y - 6}
+              y={i === 0 ? l.y - 14 : i === 2 ? l.y + 1 : l.y - 7}
               textAnchor={l.anchor as any}
               dominantBaseline={l.baseline as any}
-              fill="rgba(255,255,255,0.95)"
-              fontSize="11.5"
+              fill="rgba(255,255,255,0.98)"
+              fontSize="14.5"
               fontWeight="700"
               fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
             >
@@ -314,11 +314,11 @@ function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: strin
             </text>
             <text
               x={l.x}
-              y={i === 0 ? l.y + 1 : i === 2 ? l.y + 14 : l.y + 7}
+              y={i === 0 ? l.y + 1 : i === 2 ? l.y + 17 : l.y + 9}
               textAnchor={l.anchor as any}
               dominantBaseline={l.baseline as any}
               fill={pctColor(l.value)}
-              fontSize="10.5"
+              fontSize="13.5"
               fontWeight="700"
               fontFamily="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
             >
@@ -327,7 +327,7 @@ function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: strin
           </g>
         ))}
       </svg>
-      <div className="dna-archetype">{archetype} <span style={{ opacity: 0.6, fontWeight: 500 }}>· band = 25th–75th pctile</span></div>
+      <div className="dna-archetype">{archetype} <span style={{ opacity: 0.72, fontWeight: 600 }}>· band = 25th–75th</span></div>
     </div>
   );
 }

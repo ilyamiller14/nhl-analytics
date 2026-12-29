@@ -244,27 +244,41 @@ export default function SpatialSignaturePanel({
       const idx = gx * GRID_H + gy;
       const dev = devGrid[idx];
       const cov = coverageGrid[idx];
-      const minCov = mode === 'vs-league-rate' ? scaleMax * 0.03 : 0.0008;
+      const minCov = mode === 'vs-league-rate' ? scaleMax * 0.01 : 0.0005;
       if (cov < minCov) continue;
       const t = Math.max(-1, Math.min(1, dev / scaleMax));
       const fill = divergingColor(t);
       const cRatio = Math.min(1, cov / covMax);
-      const opacity = Math.min(0.88, 0.32 + cRatio * 0.56);
+      const opacity = Math.min(0.88, 0.34 + cRatio * 0.54);
       const px = gx * cellPxW;
       const py = (GRID_H - 1 - gy) * cellPxH;
       cellRects.push({ x: px, y: py, fill, opacity });
     }
   }
 
+  // Crop view to X = 20..100 (offensive zone + 5ft behind the blue line) so
+  // we don't waste the left 25% of the panel on empty neutral-zone black space.
+  const viewX = (20 / 100) * width;
+  const viewW = (80 / 100) * width;
+
   return (
     <svg
       width={width}
       height={height}
-      viewBox={`0 0 ${width} ${height}`}
+      viewBox={`${viewX} 0 ${viewW} ${height}`}
+      preserveAspectRatio="xMidYMid meet"
       style={{ background: '#0f1218', borderRadius: 8 }}
       role="img"
       aria-label="xG-weighted shot signature"
     >
+      <defs>
+        <clipPath id="oz-rink-clip">
+          <rect x={viewX + 0.5} y={0.5} width={viewW - 1} height={height - 1} rx={24} ry={24} />
+        </clipPath>
+      </defs>
+      {/* Rink base surface clipped to rounded boards */}
+      <g clipPath="url(#oz-rink-clip)">
+        <rect x={viewX} y={0} width={viewW} height={height} fill="#141a26" />
       {/* Rink markings — drawn UNDER the heat cells so the heat reads
           first, but the points/circles remain visible through the
           cell opacity (max 0.95). Coordinate convention:
@@ -380,9 +394,12 @@ export default function SpatialSignaturePanel({
         stroke="rgba(255,255,255,0.7)"
         strokeWidth={1.2}
       />
-      {/* Caption strip — explicit about what the colors mean so a
-          screenshotted card carries its own legend. */}
-      <text x={8} y={height - 8} fill="rgba(255,255,255,0.8)" fontSize={10} fontWeight="500"
+      </g>
+      {/* Outer rounded board border */}
+      <rect x={viewX + 0.5} y={0.5} width={viewW - 1} height={height - 1}
+            fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth={1.2} rx={24} ry={24} />
+      {/* Caption strip — positioned inside the cropped offensive-zone viewBox */}
+      <text x={viewX + 10} y={height - 8} fill="rgba(255,255,255,0.88)" fontSize={10} fontWeight="600"
             fontFamily="-apple-system, system-ui, sans-serif">
         {mode === 'vs-league-rate'
           ? `xG/GP vs NHL avg · red = more danger · ${shots.length} shots (${gamesAnalyzed} GP · ${xgPerGame.toFixed(2)} xG/GP)`
