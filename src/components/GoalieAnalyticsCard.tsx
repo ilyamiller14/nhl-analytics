@@ -24,7 +24,6 @@ import { seasonLength, type GoalieWARResult } from '../services/warService';
 import type { GoalieAnalytics } from '../services/goalieAnalytics';
 import GoalieWARBreakdown from './charts/GoalieWARBreakdown';
 import GoalieSpatialPanel from './charts/GoalieSpatialPanel';
-import WARHistoryStrip from './charts/WARHistoryStrip';
 import { getTeamPrimaryColor } from '../constants/teams';
 import './PlayerAnalyticsCard.css';
 
@@ -81,7 +80,7 @@ function formatSeasonLabel(s: string): string {
 }
 
 export default function GoalieAnalyticsCard({
-  playerId,
+  playerId: _playerId,
   playerName,
   playerNumber,
   teamName,
@@ -340,18 +339,6 @@ export default function GoalieAnalyticsCard({
               </div>
             </div>
           )}
-        </div>
-        {/* 3-year goalie WAR history strip. Same compact mode + same
-            visual language as the skater card, so screenshots from a
-            skater + goalie scroll read consistently. */}
-        <div className="share-war-history">
-          <WARHistoryStrip
-            playerId={playerId}
-            position="G"
-            currentSeasonResult={goalieWarResult}
-            compact
-            title={`3-Year WAR/${seasonLength(goalieWarResult?.sources.season)}`}
-          />
         </div>
       </>
 

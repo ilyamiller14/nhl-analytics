@@ -16,7 +16,6 @@ import { computePercentile } from '../services/leagueAveragesService';
 import XGTimeSeriesChart from './charts/XGTimeSeriesChart';
 import SpatialSignaturePanel from './charts/SpatialSignaturePanel';
 import WARBreakdown from './charts/WARBreakdown';
-import WARHistoryStrip from './charts/WARHistoryStrip';
 import { seasonLength, type WARResult } from '../services/warService';
 import { getTeamPrimaryColor } from '../constants/teams';
 import './PlayerAnalyticsCard.css';
@@ -249,7 +248,7 @@ function PlayerDNARadar({ axes, archetype }: { axes: DNAAxis[]; archetype: strin
   const labelOffset = 14;
   const labels = axes.map((axis, i) => ({
     text: axis.label,
-    pctText: `${Math.round(axis.value)}th`,
+    pctText: formatOrdinal(axis.value),
     value: axis.value,
     x: cx + dirs[i].dx * (r + labelOffset),
     y: cy + dirs[i].dy * (r + labelOffset),
@@ -806,7 +805,6 @@ export default function PlayerAnalyticsCard({
         (() => {
           const shotsToShow = shotEvents || analytics?.playerShots;
           const hasShots = !!(shotsToShow && shotsToShow.length > 0);
-          const historyPosition: 'F' | 'D' | 'G' = warResult.position;
           // Layout intent (v6.8):
           //   row 1 — WAR breakdown, full card width
           //   row 2 — left column: DNA radar stacked above the shot
@@ -864,26 +862,6 @@ export default function PlayerAnalyticsCard({
                   </div>
                 )}
               </div>
-              {/* 3-year WAR/82 strip: full-width row below the WAR
-                  breakdown + sidebar. Previously buried inside the right
-                  sidebar where it rendered as a ~280px-tall corner — at
-                  the 1080 → 360 thumbnail downscale that became a
-                  93×70 thumbnail (effectively invisible on Discord /
-                  Twitter / iMessage previews). Hoisting to a full-width
-                  row gives it ~1000px × ~150px in the 1080 design,
-                  which downscales to ~330×~50 — readable as 5 labeled
-                  rows at thumbnail size. */}
-              {_playerId != null && (
-                <div className="share-war-history">
-                  <WARHistoryStrip
-                    playerId={_playerId}
-                    position={historyPosition}
-                    currentSeasonResult={warResult}
-                    compact
-                    title={`3-Year WAR/${seasonLength(warResult?.sources.season)}`}
-                  />
-                </div>
-              )}
             </>
           );
         })()
