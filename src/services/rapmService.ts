@@ -33,7 +33,8 @@ export interface RAPMPlayerEntry {
   shifts: number;
   minutes: number;
   gp: number;
-  lowSample: boolean;  // true when gp < season-progress cutoff (min(40, max(15, round(0.5*maxGP))))
+  dataWeight?: number; // minutes / (minutes + medianMinutes) — ridge share of current-season data
+  lowSample: boolean;  // true when dataWeight < 0.5 (>50% prior, <50% current-season data)
   // Special-teams attribution (schema v2+). Apportioned by actual
   // on-ice skater count (1/5 on a 5v4, 1/4 on the 4v5 side, etc).
   ppXGF?: number;      // sum of team xGF while player on PP (share-weighted)

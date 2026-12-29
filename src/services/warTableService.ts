@@ -376,7 +376,7 @@ const BASE = (() => {
   return base;
 })();
 
-const CACHE_KEY_PREFIX = 'war_tables_v6_10_';
+const CACHE_KEY_PREFIX = 'war_tables_v6_12_';
 
 const loadedBySeason = new Map<string, WARTables>();
 const loadPromiseBySeason = new Map<string, Promise<WARTables | null>>();
@@ -862,60 +862,49 @@ export async function loadWARTables(season: string = '20252026'): Promise<WARTab
     }
     const xgCalibration = sumXGFaced > 0 ? sumGoalsAllowed / sumXGFaced : 1.0;
 
-    // Re-derive median + replacement GSAx-per-game under the calibrated
-    // scale. Pre-calibration these come from the worker, but they were
-    // computed against raw (uncalibrated) xGFaced — using them with
-    // calibrated GSAx would mean the workload bonus + replacement
-    // adjust both shift by the calibration constant, breaking the
-    // algebraic decomposition. Recomputing client-side keeps
-    // computeGoalieWAR's invariants (sum=WAR) intact.
-    //
-    // v6.4: cohort filter tightened from `GP >= 5` to `GP >= 15` — same
-    // rationale as the historical-strip path in warHistoryService:
-    // emergency-call-up tail goalies pulled the 10th-percentile far
-    // below realistic starter replacement (we read -1.4/GP, public
-    // anchors put it at -0.05 to -0.10/GP), inflating elite goalie
-    // WAR by 3-4×. 15 GP filters call-ups but keeps every starter
-    // and most platoon backups.
-    const calibratedGsaxPerGame: number[] = [];
-    for (const g of Object.values(goPayload.players)) {
-      if (g.gamesPlayed >= 15) {
-        const calibratedGSAx = g.xGFaced * xgCalibration - g.goalsAllowed;
-        calibratedGsaxPerGame.push(calibratedGSAx / g.gamesPlayed);
-      }
+    // Data-based goalie replacement & quantiles from the actual 32-team NHL
+    // roster structure (zero arbitrary percentile or GP≥15 cutoff):
+    //   • Starters = top 32 goalies by TOI (1 per NHL team)
+    //   • Non-starter / replacement pool = rank 33+ by TOI, pooled by total
+    //     calibrated GSAx ÷ total games played (shot-weighted by design)
+    //   • Percentile quantiles = top 64 roster goalies (32 starters + 32 backups)
+    const NHL_TEAM_COUNT = 32;
+    const activeGoalies = Object.values(goPayload.players)
+      .filter(g => g.gamesPlayed > 0 && g.shotsFaced > 0)
+      .sort((a, b) => (b.toiTotalSeconds || 0) - (a.toiTotalSeconds || 0));
+    const nonStarterPool = activeGoalies.length > NHL_TEAM_COUNT
+      ? activeGoalies.slice(NHL_TEAM_COUNT)
+      : activeGoalies;
+    let poolGsaxSum = 0;
+    let poolGamesSum = 0;
+    for (const g of nonStarterPool) {
+      poolGsaxSum += g.xGFaced * xgCalibration - g.goalsAllowed;
+      poolGamesSum += g.gamesPlayed;
     }
-    calibratedGsaxPerGame.sort((a, b) => a - b);
+    const calibratedReplacementGSAxPerGame =
+      poolGamesSum > 0 ? poolGsaxSum / poolGamesSum : 0;
+
+    const calibratedGsaxPerGame = activeGoalies
+      .slice(0, NHL_TEAM_COUNT * 2)
+      .map(g => (g.xGFaced * xgCalibration - g.goalsAllowed) / g.gamesPlayed)
+      .sort((a, b) => a - b);
     const calibratedMedianGSAxPerGame =
       calibratedGsaxPerGame.length > 0
         ? calibratedGsaxPerGame[Math.floor(calibratedGsaxPerGame.length / 2)]
         : 0;
-    // v6.5: replacement bar moved from 10th → 25th percentile of GP≥15
-    // cohort (mirrors warHistoryService change). The 10th percentile was
-    // capturing "the worst regular backup who had a really bad season"
-    // (~-0.42 cGSAx/GP) — too generous to count as replacement, leading
-    // elite goalie WAR/82 to read 2-3× higher than EH/JFresh public
-    // values. 25th percentile (~-0.27 cGSAx/GP) aligns with public.
-    const calibratedReplacementGSAxPerGame =
-      calibratedGsaxPerGame.length > 0
-        ? calibratedGsaxPerGame[Math.floor(calibratedGsaxPerGame.length * 0.25)]
-        : 0;
 
     // Recompute goalie WAR/82 quantiles on the exact same calibrated +
     // replacement-anchored + shot-shrunk scale used by computeGoalieWAR().
-    // Previously `ctx.goalies.warPer82Quantiles` remained on the worker's
-    // uncalibrated raw GSAx scale ([-17.6, -1.9]), stamping every goalie
-    // with positive WAR/82 as "100th percentile · hall-of-fame".
     const K_SHOTS_SHRINKAGE = 500;
     const mgwGoalie = Math.max(0.001, ctx.marginalGoalsPerWin || 6.25);
-    const calibratedGoalieWarPer82: number[] = [];
-    for (const g of Object.values(goPayload.players)) {
-      if (g.gamesPlayed < 15) continue;
+    const rosterGoalies = activeGoalies.slice(0, NHL_TEAM_COUNT * 2);
+    const calibratedGoalieWarPer82: number[] = rosterGoalies.map(g => {
       const cGSAx = g.xGFaced * xgCalibration - g.goalsAllowed;
       const gWar = (cGSAx - calibratedReplacementGSAxPerGame * g.gamesPlayed) / mgwGoalie;
       const rawPer82 = (gWar / g.gamesPlayed) * 82;
       const shrink = g.shotsFaced > 0 ? g.shotsFaced / (g.shotsFaced + K_SHOTS_SHRINKAGE) : 0;
-      calibratedGoalieWarPer82.push(rawPer82 * shrink);
-    }
+      return rawPer82 * shrink;
+    });
     calibratedGoalieWarPer82.sort((a, b) => a - b);
     const goalieQuantilePts = [5, 10, 25, 50, 75, 90, 95, 99];
     const calibratedGoalieWarPer82Quantiles =
@@ -1052,35 +1041,75 @@ export function recomputeQuantilesWithRAPM(
     components: { rawGAR: number };
     gamesPlayed: number;
   },
-  minGP: number = 10,
 ): LeagueContext {
   if (!rapm) return tables.context;
+  const mgw = tables.context.marginalGoalsPerWin || 6.25;
+  // Data-based skater replacement from actual 32-team NHL roster structure
+  // (zero arbitrary 10th-percentile or minGP cutoff):
+  //   • Regular forwards = top 32 × 12 = 384 F by TOI; replacement pool = rank 385+
+  //   • Regular defense  = top 32 × 6  = 192 D by TOI; replacement pool = rank 193+
+  const REG_F = 32 * 12;
+  const REG_D = 32 * 6;
+  const allSkaters = Object.values(tables.skaters).filter(
+    r => r.positionCode !== 'G' && r.gamesPlayed > 0 && r.toiTotalSeconds > 0,
+  );
+  const fSorted = allSkaters
+    .filter(r => r.positionCode !== 'D')
+    .sort((a, b) => b.toiTotalSeconds - a.toiTotalSeconds);
+  const dSorted = allSkaters
+    .filter(r => r.positionCode === 'D')
+    .sort((a, b) => b.toiTotalSeconds - a.toiTotalSeconds);
+
+  const pooledReplGarPerGame = (pool: WARSkaterRow[]): number | null => {
+    if (pool.length === 0) return null;
+    let sumRawGar = 0;
+    let sumGP = 0;
+    for (const row of pool) {
+      const r = computeSkaterWAR(row, tables.context, rapm);
+      sumRawGar += r.components.rawGAR;
+      sumGP += r.gamesPlayed;
+    }
+    return sumGP > 0 ? sumRawGar / sumGP : null;
+  };
+
+  const fReplPool = fSorted.length > REG_F ? fSorted.slice(REG_F) : fSorted;
+  const dReplPool = dSorted.length > REG_D ? dSorted.slice(REG_D) : dSorted;
+  const replF = pooledReplGarPerGame(fReplPool);
+  const replD = pooledReplGarPerGame(dReplPool);
+
+  // Build context with the new data-derived replacement baselines FIRST,
+  // then compute the regular-roster GAR/82 quantiles using that exact same
+  // replacement baseline so percentiles & WAR are 100% self-consistent.
+  const next: LeagueContext = {
+    ...tables.context,
+    skaters: { ...tables.context.skaters },
+  };
+  for (const key of ['F', 'D', 'C', 'LW', 'RW'] as const) {
+    const existing = next.skaters[key];
+    if (!existing) continue;
+    if (key === 'D' && replD != null) {
+      next.skaters[key] = { ...existing, replacementGARPerGame: replD };
+    } else if (key !== 'D' && replF != null) {
+      next.skaters[key] = { ...existing, replacementGARPerGame: replF };
+    }
+  }
+
+  const fRegulars = fSorted.slice(0, REG_F);
+  const dRegulars = dSorted.slice(0, REG_D);
   const garPer82Buckets: Record<string, number[]> = {
     F: [], D: [], C: [], LW: [], RW: [],
   };
-  const rawGarPerGameBuckets: Record<'F' | 'D', number[]> = {
-    F: [], D: [],
-  };
-  const mgw = tables.context.marginalGoalsPerWin || 6.25;
-  for (const row of Object.values(tables.skaters)) {
-    if (row.gamesPlayed < minGP) continue;
-    if (row.positionCode === 'G') continue;
-    const r = computeSkaterWAR(row, tables.context, rapm);
+  for (const row of [...fRegulars, ...dRegulars]) {
+    const r = computeSkaterWAR(row, next, rapm);
     const garPer82 = r.WAR_per_82 * mgw;
-    // rawGAR is the sum of all per-component goals BEFORE the replacement
-    // adjustment. We re-derive replacement from this distribution below.
-    const rawGarPerGame =
-      r.gamesPlayed > 0 ? r.components.rawGAR / r.gamesPlayed : 0;
     if (row.positionCode === 'D') {
       garPer82Buckets.D.push(garPer82);
-      rawGarPerGameBuckets.D.push(rawGarPerGame);
-      continue;
+    } else {
+      garPer82Buckets.F.push(garPer82);
+      if (row.positionCode === 'C') garPer82Buckets.C.push(garPer82);
+      else if (row.positionCode === 'L') garPer82Buckets.LW.push(garPer82);
+      else if (row.positionCode === 'R') garPer82Buckets.RW.push(garPer82);
     }
-    garPer82Buckets.F.push(garPer82);
-    rawGarPerGameBuckets.F.push(rawGarPerGame);
-    if (row.positionCode === 'C') garPer82Buckets.C.push(garPer82);
-    else if (row.positionCode === 'L') garPer82Buckets.LW.push(garPer82);
-    else if (row.positionCode === 'R') garPer82Buckets.RW.push(garPer82);
   }
   const percentiles = [5, 10, 25, 50, 75, 90, 95, 99];
   const quantilesFrom = (arr: number[]) => {
@@ -1091,45 +1120,10 @@ export function recomputeQuantilesWithRAPM(
       value: sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * (sorted.length - 1)))],
     }));
   };
-
-  // v7.0: replacement = 10th percentile of rawGAR/GP per position.
-  // The worker's prior baseline used a TOI-based "13th-F+ by TOI" cohort
-  // mean (EH methodology) computed against a proxy GAR formula that
-  // omitted the v7.0 playmaking + RAPM components. With v7.0 adding
-  // proper EV/PP credit + correctly-volume-formed playmaking, the 13th-F+
-  // cohort actually has positive mean GAR/GP — making the EH bar
-  // structurally inappropriate for the new GAR scale. The 10th percentile
-  // of the actual per-skater rawGAR/GP distribution is the cleanest
-  // in-house alternative: fully derived from the same WAR formula, no
-  // hardcoded coefficients, no proxy.
-  const tenthPercentile = (arr: number[]): number | null => {
-    if (arr.length < 5) return null;
-    const sorted = arr.slice().sort((a, b) => a - b);
-    return sorted[Math.floor(0.10 * (sorted.length - 1))];
-  };
-  const replF = tenthPercentile(rawGarPerGameBuckets.F);
-  const replD = tenthPercentile(rawGarPerGameBuckets.D);
-
-  // Don't mutate — shallow-clone context + skaters.
-  const next: LeagueContext = {
-    ...tables.context,
-    skaters: { ...tables.context.skaters },
-  };
   for (const key of ['F', 'D', 'C', 'LW', 'RW'] as const) {
     const q = quantilesFrom(garPer82Buckets[key]);
     const existing = next.skaters[key];
-    if (!existing) continue;
-    let patched = existing;
-    if (q) patched = { ...patched, garPer82Quantiles: q };
-    // Replacement override: F/C/LW/RW all use the F-cohort 10th-pctile;
-    // D uses the D-cohort. Per-position baselines (separate C / LW / RW
-    // replacement) would over-fit the small sub-cohorts.
-    if (key === 'D') {
-      if (replD != null) patched = { ...patched, replacementGARPerGame: replD };
-    } else if (replF != null) {
-      patched = { ...patched, replacementGARPerGame: replF };
-    }
-    next.skaters[key] = patched;
+    if (existing && q) next.skaters[key] = { ...existing, garPer82Quantiles: q };
   }
   return next;
 }

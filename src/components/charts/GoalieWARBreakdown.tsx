@@ -108,9 +108,9 @@ export default function GoalieWARBreakdown({
       label: 'Avg vs replacement',
       value: c.replacementAdjust,
       desc:
-        `Average goalie value above replacement (${s.replacementGSAxPerGame.toFixed(3)} GSAx/game ` +
-        `at the 25th-percentile of GP≥15 goalies). Total WAR = (goalie − avg) + (avg − replacement) = ` +
-        `goalie − replacement, so starters earn more baseline margin than backups.`,
+        `Average goalie value above the non-starter pool (${s.replacementGSAxPerGame.toFixed(3)} GSAx/game ` +
+        `pooled across goalies ranked 33+ by TOI outside the 32 NHL starters). ` +
+        `Total WAR = (goalie − avg) + (avg − replacement) = goalie − replacement.`,
       sourceLabel: '−replacementGSAxPerGame × games / mGW',
       isReplacement: true,
     },

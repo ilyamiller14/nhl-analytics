@@ -4331,22 +4331,34 @@ async function buildWARChunkTeam(
         }
       }
 
-      // --- Penalties ---
+      // --- Penalties (PP-creating only) ---
+      // Exclude 10-min/game/instigator misconducts, offsetting fighting majors,
+      // bench minors (too-many-men / failed challenge), and penalty shots —
+      // charging 10m misconducts as PP minutes penalized players ~−0.23 WAR each.
       if (type === 'penalty') {
-        const drawnBy = d.drawnByPlayerId;
-        const committedBy = d.committedByPlayerId;
+        const tc = d.typeCode || '';
+        const dk = (d.descKey || '').toLowerCase();
         const mins = typeof d.duration === 'number' && d.duration > 0 ? d.duration : 2;
-        if (drawnBy) {
-          gamePlayers.add(drawnBy);
-          const r = getOrCreateSkater(drawnBy);
-          r.penaltiesDrawn += 1;
-          r.penaltyMinutesDrawn = (r.penaltyMinutesDrawn || 0) + mins;
-        }
-        if (committedBy) {
-          gamePlayers.add(committedBy);
-          const r = getOrCreateSkater(committedBy);
-          r.penaltiesTaken += 1;
-          r.penaltyMinutesTaken = (r.penaltyMinutesTaken || 0) + mins;
+        const isNonPPPenalty =
+          tc === 'MIS' || tc === 'GAM' || tc === 'BEN' || tc === 'PS'
+          || /misconduct/.test(dk)
+          || (tc === 'MAJ' && /fighting/.test(dk))
+          || mins >= 10;
+        if (!isNonPPPenalty) {
+          const drawnBy = d.drawnByPlayerId;
+          const committedBy = d.committedByPlayerId;
+          if (drawnBy) {
+            gamePlayers.add(drawnBy);
+            const r = getOrCreateSkater(drawnBy);
+            r.penaltiesDrawn += 1;
+            r.penaltyMinutesDrawn = (r.penaltyMinutesDrawn || 0) + mins;
+          }
+          if (committedBy) {
+            gamePlayers.add(committedBy);
+            const r = getOrCreateSkater(committedBy);
+            r.penaltiesTaken += 1;
+            r.penaltyMinutesTaken = (r.penaltyMinutesTaken || 0) + mins;
+          }
         }
       }
 

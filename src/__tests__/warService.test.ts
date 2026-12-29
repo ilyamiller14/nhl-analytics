@@ -412,4 +412,31 @@ describe('computeSkaterWAR — math audit regression guards', () => {
     expect(res.components.evOffense).toBeCloseTo(0, 5);
     expect(res.components.evDefense).toBeCloseTo(0, 5);
   });
+
+  it('uses continuous Bayesian-shrunk RAPM (no hard GP cliff) even when dataWeight < 0.5', () => {
+    const ctx = makeContext();
+    const rapm: any = {
+      season: '20262027',
+      players: {
+        '901': { offense: 0.4, defense: 0.1, gp: 12, minutes: 150, dataWeight: 0.3, lowSample: true, positionCohort: 'F' },
+        '902': { offense: 0.1, defense: 0.1, gp: 40, minutes: 600, dataWeight: 0.65, lowSample: false, positionCohort: 'F' },
+        '903': { offense: 0.1, defense: 0.1, gp: 40, minutes: 600, dataWeight: 0.65, lowSample: false, positionCohort: 'F' },
+        '904': { offense: 0.1, defense: 0.1, gp: 40, minutes: 600, dataWeight: 0.65, lowSample: false, positionCohort: 'F' },
+        '905': { offense: 0.1, defense: 0.1, gp: 40, minutes: 600, dataWeight: 0.65, lowSample: false, positionCohort: 'F' },
+        '906': { offense: 0.1, defense: 0.1, gp: 40, minutes: 600, dataWeight: 0.65, lowSample: false, positionCohort: 'F' },
+      },
+    };
+    const row: WARSkaterRow = {
+      ...kucherovLikeRow(),
+      playerId: 901,
+      positionCode: 'C',
+      gamesPlayed: 12,
+      onIceTOIAllSec: 150 * 60,
+      onIceXGF: 1, // deliberately awful raw on-ice xGF to prove fallback was NOT triggered
+    };
+    const res = computeSkaterWAR(row, ctx, rapm);
+    // (0.4 - 0.1) * 2.5 hrs = +0.75 goals (NOT negative fallback!)
+    expect(res.components.evOffense).toBeCloseTo(0.75, 4);
+    expect(res.notes.some(n => n.includes('prior-weighted'))).toBe(true);
+  });
 });

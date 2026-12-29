@@ -767,7 +767,14 @@ export function computeSkaterWAR(
   let evOffense = 0;
   let evDefense = 0;
 
-  const useRAPM = rapmEntry != null && !rapmEntry.lowSample && rapm5v5Hours > 0;
+  // Use continuous Bayesian-shrunk RAPM whenever the player exists in the
+  // artifact (no arbitrary GP cliff). Ridge precision ρ_i = c·medTOI/TOI_i
+  // already shrinks low-TOI players toward their empirical prior; only fall
+  // back to the raw team-relative / league-median blend when RAPM is absent.
+  const useRAPM = rapmEntry != null && rapm5v5Hours > 0;
+  if (useRAPM && rapmEntry?.lowSample) {
+    notes.push('Majority prior-weighted estimate (<50% current-season TOI share).');
+  }
 
   if (useRAPM && rapmEntry) {
     // RAPM path — coefficients are already per-individual xG/60 deltas.

@@ -560,9 +560,24 @@ function blankSkater(pid) {
         }
       }
       if (type === 'penalty') {
+        // Count only shorthanded-creating penalties (minors, double-minors,
+        // non-fighting majors). Exclude 10-min/game/instigator misconducts,
+        // offsetting fighting majors, bench minors (too-many-men / failed
+        // coach challenge), and penalty shots — none create a player-charged
+        // power play, and charging 10m misconducts × ppXGPerMinute dumped
+        // −0.23 fake WAR per misconduct (~−41 phantom wins league-wide).
+        const tc = d.typeCode || '';
+        const dk = (d.descKey || '').toLowerCase();
         const mins = typeof d.duration === 'number' && d.duration > 0 ? d.duration : 2;
-        if (d.drawnByPlayerId) { gamePlayers.add(d.drawnByPlayerId); const r = getSk(d.drawnByPlayerId); r.penaltiesDrawn++; r.penaltyMinutesDrawn += mins; }
-        if (d.committedByPlayerId) { gamePlayers.add(d.committedByPlayerId); const r = getSk(d.committedByPlayerId); r.penaltiesTaken++; r.penaltyMinutesTaken += mins; }
+        const isNonPPPenalty =
+          tc === 'MIS' || tc === 'GAM' || tc === 'BEN' || tc === 'PS'
+          || /misconduct/.test(dk)
+          || (tc === 'MAJ' && /fighting/.test(dk))
+          || mins >= 10;
+        if (!isNonPPPenalty) {
+          if (d.drawnByPlayerId) { gamePlayers.add(d.drawnByPlayerId); const r = getSk(d.drawnByPlayerId); r.penaltiesDrawn++; r.penaltyMinutesDrawn += mins; }
+          if (d.committedByPlayerId) { gamePlayers.add(d.committedByPlayerId); const r = getSk(d.committedByPlayerId); r.penaltiesTaken++; r.penaltyMinutesTaken += mins; }
+        }
       }
       if (type === 'faceoff') {
         const z = d.zoneCode;

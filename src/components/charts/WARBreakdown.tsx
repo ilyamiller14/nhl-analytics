@@ -97,9 +97,9 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'Finishing (G − xG)',
       value: c.finishing,
       color: '',
-      desc: 'Shooting skill above expected on your own shots at EV. Shrunk by season split-half reliability to damp luck. PP finishing excluded — credited in Power Play component.',
+      desc: 'All-strength shooting skill above expected ((iG − ixG) − leagueMean × GP), shrunk by Bayesian shot-volume factor n / (n + K) to damp small-sample luck.',
       pending: false,
-      sourceLabel: 'iG − ixG × (toiEv/toiTotal) × finishingShrinkage',
+      sourceLabel: '((iG − ixG) − leagueMeanFinishingPerGame × GP) × n/(n+K)',
     },
     {
       key: 'playmaking',
@@ -107,8 +107,8 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       value: c.playmaking,
       color: "",
       desc: pmA1 != null
-        ? `Primary assists × data-derived attribution fraction. Each A1 is on an actual scored goal; your share of that goal's credit is ${pmA1.toFixed(2)} based on how strongly A1/60 correlates with team on-ice xGF. PP excluded (credited in Power Play).`
-        : `Primary assists × data-derived attribution fraction. Each A1 is on an actual scored goal; your share of that goal's credit is derived from how strongly A1/60 correlates with team on-ice xGF (capped [0.3, 0.7]). PP excluded (credited in Power Play).`,
+        ? `5v5 primary assists × data-derived attribution (${pmA1.toFixed(2)}). Excludes PP/SH/3v3 assists — PP xG is credited in Power play.`
+        : `5v5 primary assists × data-derived attribution fraction based on how strongly A1/60 correlates with team on-ice xGF. Excludes PP/SH/3v3 assists.`,
       pending: false,
       sourceLabel: `league_context.playmakingAttribution`,
     },
@@ -118,8 +118,8 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       value: c.secondaryPlaymaking,
       color: "",
       desc: pmA2 != null
-        ? `Secondary playmaking (A2) × data-derived attribution. A2 correlations vs team xGF are weaker than A1's, so your share is ${pmA2.toFixed(2)}. PP excluded (credited in Power Play).`
-        : `Secondary playmaking (A2) × data-derived attribution. A2 correlations vs team xGF are weaker than A1's, so your share sits below A1 (capped [0.05, 0.3]). PP excluded (credited in Power Play).`,
+        ? `5v5 secondary assists × data-derived attribution (${pmA2.toFixed(2)}). Excludes PP/SH/3v3 assists — PP xG is credited in Power play.`
+        : `5v5 secondary assists × data-derived attribution fraction. Excludes PP/SH/3v3 assists.`,
       pending: false,
       sourceLabel: `league_context.secondaryPlaymakingAttribution`,
     },
@@ -201,7 +201,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'Discipline',
       value: c.penalties,
       color: "",
-      desc: `(drawn − taken) × ${s.penaltyValue.toFixed(3)} goals per penalty (this season's PP xG/min × 2)`,
+      desc: `Net PP-creating penalty minutes (drawn − taken) × ${(s.penaltyValue / 2).toFixed(3)} xG/min. Excludes fighting majors, misconducts, bench minors, and penalty shots.`,
       pending: false,
       sourceLabel: 'league_context.ppXGPerMinute × 2',
     },
@@ -210,7 +210,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'Avg vs replacement',
       value: c.replacementAdjust,
       color: "",
-      desc: `Average skater value above replacement (13th F / 7th D by team-TOI cohort, Evolving-Hockey methodology); ${result.position} cohort mean ${s.replacementGARPerGame.toFixed(3)} GAR/game this season. Total WAR = (player − avg) + (avg − replacement).`,
+      desc: `Average skater value above replacement (pooled across rank 385+ F / 193+ D outside the 32×12 F / 32×6 D regular NHL lineup); ${result.position} cohort mean ${s.replacementGARPerGame.toFixed(3)} GAR/game this season. Total WAR = (player − avg) + (avg − replacement).`,
       pending: false,
       sourceLabel: `league_context.skaters.${result.position}.replacementGARPerGame`,
     },

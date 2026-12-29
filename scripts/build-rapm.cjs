@@ -1660,8 +1660,8 @@ function buildPositionPrior({
   priorSeasonPlayers = null,
   leagueBaselineXGF60 = 0,
   leagueBaselineXGA60 = 0,
-  entryPriorOffenseFraction = -0.10,
-  entryPriorDefenseFraction = +0.10,
+  entryPriorOffenseFraction = -0.03,
+  entryPriorDefenseFraction = +0.03,
   // T2a — Bacon prior-informed RAPM (the per-player "daisy chain" anchor).
   // When `priorSeasonRAPM` is provided (a `Record<playerId, {offense, defense}>`
   // typically loaded from `public/data/rapm-{prevSeason}.json`), each
@@ -1728,11 +1728,34 @@ function buildPositionPrior({
   // 2) Build the μ vector (length 2·nPlayers — offense block then defense).
   //    Priority order:
   //      a. PRIOR-SEASON RAPM (Bacon T2a) — per-player anchor when available
-  //      b. Rookie entry prior (T1a) — when player has no prior-season NHL GP
-  //      c. Cohort mean (F vs D) — fallback for everyone else
+  //      b. Empirical rookie prior — 5v5-TOI-weighted mean of betaStandard
+  //         across THIS season's rookie cohort (zero hardcoded fraction!)
+  //      c. Global cohort mean — fallback for everyone else
+  let rookieToiSum = 0;
+  let rookieOffSum = 0;
+  let rookieDefSum = 0;
+  let empiricalRookieCount = 0;
+  if (priorSeasonPlayers && priorSeasonPlayers.size > 0) {
+    for (const pid of qualified) {
+      if (priorSeasonPlayers.has(pid)) continue;
+      if (positions.get(pid) === 'G') continue;
+      const i = playerIdx.get(pid);
+      const toi = toiMap.get(pid) || 0;
+      if (toi <= 0) continue;
+      rookieOffSum += betaStandard[i] * toi;
+      rookieDefSum += betaStandard[i + nPlayers] * toi;
+      rookieToiSum += toi;
+      empiricalRookieCount += 1;
+    }
+  }
+  const hasEmpiricalRookiePrior = empiricalRookieCount > 0 && rookieToiSum > 0;
+  const rookieEntryOffense = hasEmpiricalRookiePrior
+    ? rookieOffSum / rookieToiSum
+    : globalOffense;
+  const rookieEntryDefense = hasEmpiricalRookiePrior
+    ? rookieDefSum / rookieToiSum
+    : globalDefense;
   const mu = new Float64Array(2 * nPlayers);
-  const rookieEntryOffense = entryPriorOffenseFraction * leagueBaselineXGF60;
-  const rookieEntryDefense = entryPriorDefenseFraction * leagueBaselineXGA60;
   let rookieCount = 0;
   let priorRAPMCount = 0;
   let cohortFallbackCount = 0;
@@ -1767,9 +1790,15 @@ function buildPositionPrior({
     rookieCount,
     priorRAPMCount,
     cohortFallbackCount,
-    entryPrior: priorSeasonPlayers && priorSeasonPlayers.size > 0
-      ? { offense: rookieEntryOffense, defense: rookieEntryDefense,
-          offenseFraction: entryPriorOffenseFraction, defenseFraction: entryPriorDefenseFraction }
+    entryPrior: hasEmpiricalRookiePrior
+      ? {
+          offense: rookieEntryOffense,
+          defense: rookieEntryDefense,
+          source: 'empirical-toi-weighted-rookie-cohort',
+          sampleSize: empiricalRookieCount,
+          offenseFraction: leagueBaselineXGF60 > 0 ? rookieEntryOffense / leagueBaselineXGF60 : 0,
+          defenseFraction: leagueBaselineXGA60 > 0 ? rookieEntryDefense / leagueBaselineXGA60 : 0,
+        }
       : null,
   };
 }
@@ -2740,18 +2769,29 @@ async function main() {
   const leaguePkXgaPerMin =
     totalPkPlayerMin > 0 ? totalPkXgaShare / totalPkPlayerMin : 0;
 
-  // Season-progress-aware lowSample cutoff: 40 GP in a full season, scaled
-  // down to 50% of the league max GP (floor 15) mid-season so healthy
-  // regulars aren't bumped onto the fallback EV blend at 35–39 GP.
-  let maxGpInSeason = 0;
-  for (const s of playerGames.values()) {
-    if (s.size > maxGpInSeason) maxGpInSeason = s.size;
+  // Data-based lowSample flag (zero hardcoded GP cutoff):
+  // Ridge precision scales as ρ_i = c · medianTOI / TOI_i, so each player's
+  // effective share of current-season data vs prior is:
+  //   dataWeight = minutes / (minutes + medianMinutes)
+  // `lowSample = true` simply marks estimates that are <50% current-season
+  // data (>50% prior). Downstream WAR still uses the continuously shrunk
+  // Bayesian coefficient for everyone in the artifact.
+  const nonGoalieMinutes = [];
+  for (const [pid] of playerIdx.entries()) {
+    if (positions.get(pid) === 'G') continue;
+    const mins = playerMinutes.get(pid) || 0;
+    if (mins > 0) nonGoalieMinutes.push(mins);
   }
-  const lowSampleCutoff = Math.min(40, Math.max(15, Math.round(maxGpInSeason * 0.5)));
+  nonGoalieMinutes.sort((a, b) => a - b);
+  const medianSkaterMinutes = nonGoalieMinutes.length > 0
+    ? nonGoalieMinutes[Math.floor(nonGoalieMinutes.length / 2)]
+    : 0;
 
   const players = {};
   for (const [pid, idx] of playerIdx.entries()) {
     const gp = (playerGames.get(pid) || new Set()).size;
+    const mins = playerMinutes.get(pid) || 0;
+    const dataWeight = medianSkaterMinutes > 0 ? mins / (mins + medianSkaterMinutes) : 1;
     const pp = perPlayerPP.get(pid) || { xgf: 0, minutes: 0 };
     const pk = perPlayerPK.get(pid) || { xga: 0, minutes: 0 };
     const entry = {
@@ -2760,9 +2800,10 @@ async function main() {
       offenseSE: Number(seOff[idx].toFixed(4)),
       defenseSE: Number(seDef[idx].toFixed(4)),
       shifts: playerShifts.get(pid) || 0,
-      minutes: Number((playerMinutes.get(pid) || 0).toFixed(2)),
+      minutes: Number(mins.toFixed(2)),
       gp,
-      lowSample: gp < lowSampleCutoff,
+      dataWeight: Number(dataWeight.toFixed(3)),
+      lowSample: dataWeight < 0.5,
       // Special-teams attribution (computed in the same pass; uses the
       // actual on-ice skater count for share, not a hardcoded 1/5).
       ppXGF: Number(pp.xgf.toFixed(4)),
