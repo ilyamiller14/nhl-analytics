@@ -6,18 +6,43 @@ import LoadingFallback from './components/LoadingFallback';
 import ErrorBoundary from './components/ErrorBoundary';
 import './App.css';
 
+// Recover from stale hashed chunks after a deploy (Safari/Chrome mobile
+// throw "Failed to fetch dynamically imported module" directly from import()
+// without always firing vite:preloadError). Reload once per tab session.
+function lazyWithReload<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+) {
+  return lazy(async () => {
+    try {
+      const mod = await factory();
+      sessionStorage.removeItem('chunk_reload_attempted');
+      return mod;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isChunkError =
+        /dynamically imported module|Loading chunk|Importing a module script failed/i.test(msg);
+      if (isChunkError && !sessionStorage.getItem('chunk_reload_attempted')) {
+        sessionStorage.setItem('chunk_reload_attempted', '1');
+        window.location.reload();
+        return new Promise<{ default: T }>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+
 // Lazy-loaded route components
-const Home = lazy(() => import('./pages/Home'));
-const PlayerSearchPage = lazy(() => import('./pages/PlayerSearchPage'));
-const PlayerProfile = lazy(() => import('./pages/PlayerProfile'));
-const Compare = lazy(() => import('./pages/Compare'));
-const Trends = lazy(() => import('./pages/Trends'));
-const Teams = lazy(() => import('./pages/Teams'));
-const TeamProfile = lazy(() => import('./pages/TeamProfile'));
-const AttackDNAPage = lazy(() => import('./pages/AttackDNAPage'));
-const ManagementDashboard = lazy(() => import('./pages/ManagementDashboard'));
-const DeepLeaderboards = lazy(() => import('./pages/DeepLeaderboards'));
-const Glossary = lazy(() => import('./pages/Glossary'));
+const Home = lazyWithReload(() => import('./pages/Home'));
+const PlayerSearchPage = lazyWithReload(() => import('./pages/PlayerSearchPage'));
+const PlayerProfile = lazyWithReload(() => import('./pages/PlayerProfile'));
+const Compare = lazyWithReload(() => import('./pages/Compare'));
+const Trends = lazyWithReload(() => import('./pages/Trends'));
+const Teams = lazyWithReload(() => import('./pages/Teams'));
+const TeamProfile = lazyWithReload(() => import('./pages/TeamProfile'));
+const AttackDNAPage = lazyWithReload(() => import('./pages/AttackDNAPage'));
+const ManagementDashboard = lazyWithReload(() => import('./pages/ManagementDashboard'));
+const DeepLeaderboards = lazyWithReload(() => import('./pages/DeepLeaderboards'));
+const Glossary = lazyWithReload(() => import('./pages/Glossary'));
 
 function LazyRoute({ children }: { children: React.ReactNode }) {
   return (
