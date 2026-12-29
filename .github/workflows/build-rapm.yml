@@ -1,22 +1,30 @@
-name: Build RAPM
+name: Nightly WAR & RAPM Rebuild
 
 on:
   schedule:
-    # Regular-season months only (Oct–Apr). build-rapm filters to
-    # gameType === 2, so playoffs add nothing and the artifact is
-    # frozen May–Sep — running daily just burns CI and surfaces
-    # transient worker-cron failures (xG lookup 404s).
+    # Regular-season months only (Oct–Apr), 06:00 UTC (~1:00 AM EST).
+    # Runs after West Coast games finish and stays well inside the
+    # Cloudflare Workers Free tier (4 KV puts/night out of 1,000/day).
     - cron: '0 6 * 1-4,10-12 *'
   workflow_dispatch:
+    inputs:
+      season:
+        description: 'Optional 8-digit season override (e.g. 20262027)'
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  build-rapm:
-    name: build-rapm
+  build-war-and-rapm:
+    name: build-war-and-rapm
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      KV_NAMESPACE_ID: 8ff07aec89bc4bc08a17cfec41cb9102
+      CLOUDFLARE_ACCOUNT_ID: 0cfdf9068a92dab15b2a77e9a20c73b3
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 
     steps:
       - name: Checkout
@@ -30,19 +38,88 @@ jobs:
           node-version: '20'
           cache: 'npm'
 
+      - name: Resolve active NHL season
+        id: season
+        run: |
+          OVERRIDE="${{ inputs.season }}"
+          if [ -n "$OVERRIDE" ]; then
+            SEASON="$OVERRIDE"
+          else
+            SEASON=$(node -e "const d=new Date(); const y=d.getUTCFullYear(); const s=d.getUTCMonth()>=8?y:y-1; console.log(''+s+(s+1));")
+          fi
+          echo "season=$SEASON" >> "$GITHUB_OUTPUT"
+          echo "Active season: $SEASON"
+
       - name: Install dependencies
         run: npm ci
 
-      - name: Build RAPM
-        run: npm run build-rapm
+      - name: Restore NHL PBP & shift cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/nhl-cache-${{ steps.season.outputs.season }}
+          key: nhl-pbp-shifts-${{ steps.season.outputs.season }}-${{ github.run_id }}
+          restore-keys: |
+            nhl-pbp-shifts-${{ steps.season.outputs.season }}-
 
-      - name: Commit and push if changed
+      - name: Build xG lookup & WAR tables (local, 0 KV puts)
         run: |
-          git diff --quiet public/data/rapm-20252026.json || (
+          SEASON="${{ steps.season.outputs.season }}"
+          node scripts/build-season-war.cjs "$SEASON" \
+            --cache="/tmp/nhl-cache-${SEASON}" \
+            --out="/tmp/nhl-out-${SEASON}"
+
+      - name: Build RAPM artifact (PP/PK + 5v5)
+        run: |
+          SEASON="${{ steps.season.outputs.season }}"
+          SEASON="$SEASON" \
+          LOCAL_CACHE_DIR="/tmp/nhl-cache-${SEASON}" \
+          LOCAL_XG_LOOKUP="/tmp/nhl-out-${SEASON}/xg_lookup_${SEASON}.json" \
+          node scripts/build-rapm.cjs
+
+      - name: Commit and push RAPM artifact if changed
+        run: |
+          SEASON="${{ steps.season.outputs.season }}"
+          TARGET="public/data/rapm-${SEASON}.json"
+          if [ -f "$TARGET" ] && ! git diff --quiet "$TARGET" 2>/dev/null; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add public/data/rapm-20252026.json
-            git commit -m "RAPM: nightly rebuild ($(date -u +%Y-%m-%d)) [skip ci]"
+            git add "$TARGET"
+            git commit -m "WAR/RAPM: nightly rebuild ${SEASON} ($(date -u +%Y-%m-%d)) [skip ci]"
             git push origin main
-          )
-          git diff --quiet public/data/rapm-20252026.json && echo "No changes to RAPM data — skipping commit."
+          elif [ -f "$TARGET" ] && [ -z "$(git ls-files "$TARGET")" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$TARGET"
+            git commit -m "WAR/RAPM: initial ${SEASON} artifact ($(date -u +%Y-%m-%d)) [skip ci]"
+            git push origin main
+          else
+            echo "No changes to $TARGET — skipping commit."
+          fi
+
+      - name: Upload 4 WAR artifacts to Cloudflare KV (4 puts/day)
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN secret is not set — skipping KV upload and Pages deploy."
+            exit 0
+          fi
+          SEASON="${{ steps.season.outputs.season }}"
+          OUT_DIR="/tmp/nhl-out-${SEASON}"
+          for key in "xg_lookup_${SEASON}" "war_skaters_${SEASON}" "war_goalies_${SEASON}" "league_context_${SEASON}"; do
+            npx wrangler kv key put "$key" \
+              --path="${OUT_DIR}/${key}.json" \
+              --namespace-id="$KV_NAMESPACE_ID" \
+              --ttl=2592000 \
+              --remote
+          done
+
+      - name: Build & deploy frontend with fresh RAPM to Cloudflare Pages
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::CLOUDFLARE_API_TOKEN secret is not set — skipping Pages deploy."
+            exit 0
+          fi
+          npm run build
+          npx wrangler pages deploy dist \
+            --project-name=nhl-analytics \
+            --branch=production \
+            --commit-dirty=true

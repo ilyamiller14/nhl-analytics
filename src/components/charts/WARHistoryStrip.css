@@ -123,9 +123,22 @@
 
 .wh-metric-spark {
   width: 100%;
-  height: 32px;
-  display: block;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   position: relative;
+}
+
+.wh-spark-labels {
+  position: relative;
+  width: 100%;
+  height: 12px;
+}
+
+.wh-spark-track {
+  position: relative;
+  width: 100%;
+  height: 22px;
 }
 
 .wh-spark-svg {
@@ -171,8 +184,8 @@
 
 .wh-spark-label {
   position: absolute;
-  top: 1px;
-  font-size: 0.75rem;
+  top: 0;
+  font-size: 0.72rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -258,7 +271,19 @@
 }
 
 .war-history-strip.compact .wh-metric-spark {
-  height: 22px;
+  gap: 1px;
+}
+
+.war-history-strip.compact .wh-spark-labels {
+  height: 12px;
+}
+
+.war-history-strip.compact .wh-spark-track {
+  height: 14px;
+}
+
+.war-history-strip.compact .wh-spark-label {
+  font-size: 0.75rem;
 }
 
 .war-history-strip.compact .wh-metric-current {
@@ -280,10 +305,10 @@
    down inside the share-card 1080→390 transform.
    ============================================================ */
 @media (max-width: 480px) {
-  .wh-metric-name {
+  .war-history-strip:not(.compact) .wh-metric-name {
     font-size: 0.72rem;
   }
-  .wh-metric-current {
+  .war-history-strip:not(.compact) .wh-metric-current {
     font-size: 0.74rem;
   }
 }

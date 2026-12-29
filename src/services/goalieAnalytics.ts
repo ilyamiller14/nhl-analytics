@@ -12,7 +12,7 @@
  */
 
 import { CacheManager, ANALYTICS_CACHE } from '../utils/cacheUtils';
-import { getNhlStatsUrl } from '../config/api';
+import { fetchNhlStatsAllPages } from '../config/api';
 import { getCurrentSeason } from '../utils/seasonUtils';
 
 // ============================================================================
@@ -90,23 +90,17 @@ interface AdvancedRow {
 }
 
 async function fetchGoalieSummary(season: string): Promise<SummaryRow[]> {
-  const url = getNhlStatsUrl(
-    `/goalie/summary?limit=-1&cayenneExp=seasonId=${season} and gameTypeId=2`
-  );
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`goalie/summary ${res.status}`);
-  const json = await res.json();
-  return json.data || [];
+  return fetchNhlStatsAllPages<SummaryRow>('/goalie/summary', season, {
+    sortProperty: 'playerId',
+    gameTypeId: 2,
+  });
 }
 
 async function fetchGoalieAdvanced(season: string): Promise<AdvancedRow[]> {
-  const url = getNhlStatsUrl(
-    `/goalie/advanced?limit=-1&cayenneExp=seasonId=${season} and gameTypeId=2`
-  );
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`goalie/advanced ${res.status}`);
-  const json = await res.json();
-  return json.data || [];
+  return fetchNhlStatsAllPages<AdvancedRow>('/goalie/advanced', season, {
+    sortProperty: 'playerId',
+    gameTypeId: 2,
+  });
 }
 
 // ============================================================================

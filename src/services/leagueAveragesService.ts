@@ -7,7 +7,7 @@
  */
 
 import { CacheManager, ANALYTICS_CACHE } from '../utils/cacheUtils';
-import { getNhlStatsUrl } from '../config/api';
+import { fetchNhlStatsAllPages } from '../config/api';
 import { getCurrentSeason } from '../utils/seasonUtils';
 
 // ============================================================================
@@ -85,12 +85,10 @@ export async function getLeagueAverages(season?: string): Promise<LeagueAverages
   if (cached) return cached;
 
   try {
-    const url = getNhlStatsUrl(`/team/summary?cayenneExp=seasonId=${currentSeason}`);
-    const response = await fetch(url);
-    if (!response.ok) return null;
-
-    const data = await response.json();
-    const teams = data.data || [];
+    const teams = await fetchNhlStatsAllPages<any>('/team/summary', currentSeason, {
+      sortProperty: 'teamId',
+      gameTypeId: 2,
+    });
 
     if (teams.length === 0) return null;
 
@@ -203,14 +201,11 @@ export async function getSkaterAverages(season?: string): Promise<SkaterAverages
   if (cached) return cached;
 
   try {
-    const url = getNhlStatsUrl(
-      `/skater/summary?limit=-1&cayenneExp=seasonId=${currentSeason} and gameTypeId=2`
-    );
-    const response = await fetch(url);
-    if (!response.ok) return null;
-
-    const data = await response.json();
-    const skaters = (data.data || []).filter(
+    const allSkaters = await fetchNhlStatsAllPages<any>('/skater/summary', currentSeason, {
+      sortProperty: 'playerId',
+      gameTypeId: 2,
+    });
+    const skaters = allSkaters.filter(
       (s: any) => s.gamesPlayed >= 10 && s.positionCode !== 'G'
     );
 

@@ -33,7 +33,7 @@ export interface RAPMPlayerEntry {
   shifts: number;
   minutes: number;
   gp: number;
-  lowSample: boolean;  // true when gp < 40
+  lowSample: boolean;  // true when gp < season-progress cutoff (min(40, max(15, round(0.5*maxGP))))
   // Special-teams attribution (schema v2+). Apportioned by actual
   // on-ice skater count (1/5 on a 5v4, 1/4 on the 4v5 side, etc).
   ppXGF?: number;      // sum of team xGF while player on PP (share-weighted)
@@ -160,17 +160,17 @@ const BASE = (() => {
 // passthrough is the fallback when the Pages asset is briefly missing
 // (e.g. during a deploy). We detect Pages URL at the current window
 // origin when possible, otherwise use the canonical production host.
-const PAGES_URL = (() => {
+const PAGES_ORIGIN = (() => {
   if (typeof window !== 'undefined' && window.location?.origin && !window.location.origin.startsWith('http://localhost')) {
-    return `${window.location.origin}/data/rapm-20252026.json`;
+    return window.location.origin;
   }
-  return 'https://nhl-analytics.pages.dev/data/rapm-20252026.json';
+  return 'https://nhl-analytics.pages.dev';
 })();
 
 const WORKER_FALLBACK_URL = `${BASE}/cached/rapm`;
 
-let loaded: RAPMArtifact | null = null;
-let loadPromise: Promise<RAPMArtifact | null> | null = null;
+const loadedBySeason = new Map<string, RAPMArtifact>();
+const loadPromiseBySeason = new Map<string, Promise<RAPMArtifact | null>>();
 
 async function fetchJson<T>(url: string): Promise<T | null> {
   try {
@@ -197,33 +197,48 @@ function isValidArtifact(obj: unknown): obj is RAPMArtifact {
   );
 }
 
-export async function loadRAPM(): Promise<RAPMArtifact | null> {
-  if (loaded) return loaded;
-  if (loadPromise) return loadPromise;
+export async function loadRAPM(season: string = '20252026'): Promise<RAPMArtifact | null> {
+  const mem = loadedBySeason.get(season);
+  if (mem) return mem;
+  const inflight = loadPromiseBySeason.get(season);
+  if (inflight) return inflight;
 
-  loadPromise = (async () => {
-    const cached = CacheManager.get<RAPMArtifact>(CACHE_KEY);
-    if (isValidArtifact(cached)) {
-      loaded = cached;
+  const cacheKey = `${CACHE_KEY}_${season}`;
+  const promise = (async () => {
+    const cached = CacheManager.get<RAPMArtifact>(cacheKey);
+    if (isValidArtifact(cached) && cached.season === season) {
+      loadedBySeason.set(season, cached);
       return cached;
     }
 
-    // Try the Pages CDN first (fast), fall back to the worker passthrough.
-    let artifact = await fetchJson<RAPMArtifact>(PAGES_URL);
-    if (!artifact) {
+    // Try the Pages CDN first (fast). Only fall back to the worker
+    // passthrough for 20252026 (which it proxies directly).
+    const pagesUrl = `${PAGES_ORIGIN}/data/rapm-${season}.json`;
+    let artifact = await fetchJson<RAPMArtifact>(pagesUrl);
+    if (!artifact && season === '20252026') {
       artifact = await fetchJson<RAPMArtifact>(WORKER_FALLBACK_URL);
     }
-    if (!isValidArtifact(artifact)) {
-      console.warn('RAPM artifact unavailable or malformed — falling back to blend baseline.');
+    if (!isValidArtifact(artifact) || artifact.season !== season) {
+      console.warn(`RAPM artifact unavailable for ${season} — falling back to blend baseline.`);
       return null;
     }
 
-    CacheManager.set(CACHE_KEY, artifact, CACHE_DURATION.ONE_DAY);
-    loaded = artifact;
+    CacheManager.set(cacheKey, artifact, CACHE_DURATION.ONE_DAY);
+    loadedBySeason.set(season, artifact);
     return artifact;
-  })();
+  })().then(
+    (res) => {
+      if (!res) loadPromiseBySeason.delete(season);
+      return res;
+    },
+    (err) => {
+      loadPromiseBySeason.delete(season);
+      throw err;
+    },
+  );
 
-  return loadPromise;
+  loadPromiseBySeason.set(season, promise);
+  return promise;
 }
 
 export function getRAPMForPlayer(

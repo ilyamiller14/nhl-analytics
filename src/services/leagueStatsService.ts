@@ -1,5 +1,5 @@
 import { NHL_API_BASE_URL } from './nhlApi';
-import { getNhlStatsUrl } from '../config/api';
+import { fetchNhlStatsAllPages } from '../config/api';
 import { getCurrentSeason, getCurrentSeasonId } from '../utils/seasonUtils';
 
 export interface LeaguePlayerStats {
@@ -167,14 +167,10 @@ export async function fetchSkaterPercentages(
   const result = new Map<number, NHLAdvancedStats>();
 
   try {
-    const url = getNhlStatsUrl(
-      `/skater/percentages?cayenneExp=seasonId=${season} and gameTypeId=2&limit=-1`
-    );
-    const response = await fetch(url);
-    if (!response.ok) return result;
-
-    const data = await response.json();
-    const skaters = data.data || [];
+    const skaters = await fetchNhlStatsAllPages<any>('/skater/percentages', season, {
+      sortProperty: 'playerId',
+      gameTypeId: 2,
+    });
 
     for (const s of skaters) {
       result.set(s.playerId, {

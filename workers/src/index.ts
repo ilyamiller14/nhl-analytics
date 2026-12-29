@@ -499,7 +499,14 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   // for the whole league in a single call; we cache in KV for 7 days
   // since birthDate per player doesn't change.
   if (url.pathname === '/cached/skater-ages') {
-    const key = `skater_ages_${CURRENT_SEASON}`;
+    let season: string;
+    try { season = parseSeasonParam(url); }
+    catch (err: any) {
+      return new Response(JSON.stringify({ error: String(err?.message || err) }), {
+        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const key = `skater_ages_${season}`;
     const cached = await env.NHL_CACHE.get(key, 'json') as any;
     if (cached && cached.players) {
       return new Response(JSON.stringify(cached), {
@@ -507,19 +514,10 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
       });
     }
     try {
-      const bioUrl = `https://api.nhle.com/stats/rest/en/skater/bios?limit=-1&cayenneExp=seasonId=${CURRENT_SEASON}`;
-      const r = await fetch(bioUrl, {
-        headers: { 'User-Agent': 'NHL-Analytics/1.0', 'Accept': 'application/json' },
-      });
-      if (!r.ok) {
-        return new Response(JSON.stringify({ error: `bios fetch ${r.status}` }), {
-          status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        });
-      }
-      const json: any = await r.json();
-      const refDate = new Date(`${CURRENT_SEASON.slice(4)}-10-01T00:00:00Z`);
+      const bioRows = await fetchNhlStatsAllPages<any>('skater/bios', season, 'playerId', 2);
+      const refDate = new Date(`${season.slice(4)}-10-01T00:00:00Z`);
       const players: Record<number, { age: number; birthDate: string; position: string }> = {};
-      for (const p of (json.data || [])) {
+      for (const p of bioRows) {
         if (!p.playerId || !p.birthDate) continue;
         const b = new Date(p.birthDate);
         let age = refDate.getUTCFullYear() - b.getUTCFullYear();
@@ -528,7 +526,7 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
         players[p.playerId] = { age, birthDate: p.birthDate, position: p.positionCode || '' };
       }
       const payload = {
-        season: CURRENT_SEASON,
+        season,
         computedAt: new Date().toISOString(),
         players,
       };
@@ -747,8 +745,11 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
   }
 
   // WAR artifacts — skater table, goalie table, league context.
-  // All accept ?season=YYYYYYYY (8-digit) — defaults to CURRENT_SEASON.
-  if (url.pathname === '/cached/war-skaters') {
+  // All accept ?season=YYYYYYYY (8-digit). When omitted, try the current
+  // season first and fall back to 20252026 if the current season isn't
+  // built yet (never fall back when ?season= is passed explicitly).
+  const serveWarArtifact = async (kvPrefix: string, label: string) => {
+    const explicit = url.searchParams.get('season');
     let season: string;
     try { season = parseSeasonParam(url); }
     catch (err: any) {
@@ -756,54 +757,39 @@ async function handleRequest(request: Request, env: Env, ctx: ExecutionContext):
         status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
-    const cached = await env.NHL_CACHE.get(`war_skaters_${season}`);
+    const cached = await env.NHL_CACHE.get(`${kvPrefix}_${season}`);
     if (cached) {
       return new Response(cached, {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Cache': 'HIT' },
+        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Cache': 'HIT', 'X-WAR-Season': season },
       });
     }
-    return new Response(JSON.stringify({ error: `WAR skaters table not yet built for ${season}. Call /cached/build-war?season=${season}.` }), {
+    if (!explicit && season !== '20252026') {
+      const fallback = await env.NHL_CACHE.get(`${kvPrefix}_20252026`);
+      if (fallback) {
+        return new Response(fallback, {
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'X-Cache': 'HIT',
+            'X-WAR-Season': '20252026',
+            'X-WAR-Season-Fallback': '20252026',
+          },
+        });
+      }
+    }
+    return new Response(JSON.stringify({ error: `${label} not yet built for ${season}. Call /cached/build-war?season=${season}.` }), {
       status: 404,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
+  };
+  if (url.pathname === '/cached/war-skaters') {
+    return serveWarArtifact('war_skaters', 'WAR skaters table');
   }
   if (url.pathname === '/cached/war-goalies') {
-    let season: string;
-    try { season = parseSeasonParam(url); }
-    catch (err: any) {
-      return new Response(JSON.stringify({ error: String(err?.message || err) }), {
-        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-    const cached = await env.NHL_CACHE.get(`war_goalies_${season}`);
-    if (cached) {
-      return new Response(cached, {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Cache': 'HIT' },
-      });
-    }
-    return new Response(JSON.stringify({ error: `WAR goalies table not yet built for ${season}. Call /cached/build-war?season=${season}.` }), {
-      status: 404,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return serveWarArtifact('war_goalies', 'WAR goalies table');
   }
   if (url.pathname === '/cached/league-context') {
-    let season: string;
-    try { season = parseSeasonParam(url); }
-    catch (err: any) {
-      return new Response(JSON.stringify({ error: String(err?.message || err) }), {
-        status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
-    const cached = await env.NHL_CACHE.get(`league_context_${season}`);
-    if (cached) {
-      return new Response(cached, {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'X-Cache': 'HIT' },
-      });
-    }
-    return new Response(JSON.stringify({ error: `League context not yet built for ${season}. Call /cached/build-war?season=${season}.` }), {
-      status: 404,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return serveWarArtifact('league_context', 'League context');
   }
   // Cached shifts for a single game.
   const shiftsMatch = url.pathname.match(/^\/cached\/shifts\/(\d+)$/);
@@ -2078,6 +2064,8 @@ function extractShotsFromGame(game: any): XgShotRecord[] {
   let lastShotByTeam: Record<number, number> = {};
 
   for (const play of plays) {
+    // Exclude shootout rounds from empirical xG lookup.
+    if (play.periodDescriptor?.periodType === 'SO' || (play.periodDescriptor?.number ?? 0) >= 5) continue;
     const type = play.typeDescKey;
     const period = play.periodDescriptor?.number || 1;
     const playTime = parseClock(play.timeInPeriod, period);
@@ -3564,6 +3552,8 @@ async function buildWARTables(env: Env, season: string = CURRENT_SEASON): Promis
       const gamePlayers = new Set<number>();
 
       for (const play of plays) {
+        // Exclude shootout rounds from WAR/GSAx counts.
+        if (play.periodDescriptor?.periodType === 'SO' || (play.periodDescriptor?.number ?? 0) >= 5) continue;
         const type = play.typeDescKey;
         const period = play.periodDescriptor?.number || 1;
         const playTime = parseClock(play.timeInPeriod, period);
@@ -4175,6 +4165,8 @@ async function buildWARChunkTeam(
     const recent: FollowupEntry[] = [];
 
     for (const play of plays) {
+      // Exclude shootout rounds from WAR/GSAx counts.
+      if (play.periodDescriptor?.periodType === 'SO' || (play.periodDescriptor?.number ?? 0) >= 5) continue;
       const type = play.typeDescKey;
       const period = play.periodDescriptor?.number || 1;
       const playTime = parseClock(play.timeInPeriod, period);
@@ -4577,19 +4569,24 @@ async function finalizeWARTables(env: Env, season: string = CURRENT_SEASON): Pro
   }
 
   // Write per-player tables
+  const skaterCount = Object.keys(partial.skaters).length;
+  const goalieCount = Object.keys(partial.goalies).length;
+  if (skaterCount === 0 || goalieCount === 0) {
+    throw new Error(`Refusing to write empty WAR tables for ${season}: ${skaterCount} skaters, ${goalieCount} goalies`);
+  }
   await env.NHL_CACHE.put(`war_skaters_${season}`, JSON.stringify({
     schemaVersion: 2,
     season,
     computedAt: new Date().toISOString(),
     players: partial.skaters,
-  }), { expirationTtl: 7 * 24 * 60 * 60 });
+  }), { expirationTtl: 30 * 24 * 60 * 60 });
 
   await env.NHL_CACHE.put(`war_goalies_${season}`, JSON.stringify({
     schemaVersion: 2,
     season,
     computedAt: new Date().toISOString(),
     players: partial.goalies,
-  }), { expirationTtl: 7 * 24 * 60 * 60 });
+  }), { expirationTtl: 30 * 24 * 60 * 60 });
 
   // Context — pass counters + team totals so empirical goal values and
   // relative on-ice denominators are both computed from real data.
@@ -4599,7 +4596,7 @@ async function finalizeWARTables(env: Env, season: string = CURRENT_SEASON): Pro
     season,
   );
   await env.NHL_CACHE.put(`league_context_${season}`, JSON.stringify(context), {
-    expirationTtl: 7 * 24 * 60 * 60,
+    expirationTtl: 30 * 24 * 60 * 60,
   });
 
   console.log(`WAR finalized for ${season}: ${Object.keys(partial.skaters).length} skaters, ${Object.keys(partial.goalies).length} goalies, marginalGoalsPerWin=${context.marginalGoalsPerWin.toFixed(3)}`);
@@ -4643,19 +4640,25 @@ async function finalizeWARTablesOnly(env: Env, season: string = CURRENT_SEASON):
     }
   }
 
+  const skaterCount = Object.keys(partial.skaters).length;
+  const goalieCount = Object.keys(partial.goalies).length;
+  if (skaterCount === 0 || goalieCount === 0) {
+    throw new Error(`Refusing to write empty WAR tables for ${season}: ${skaterCount} skaters, ${goalieCount} goalies`);
+  }
+
   await env.NHL_CACHE.put(`war_skaters_${season}`, JSON.stringify({
     schemaVersion: 2,
     season,
     computedAt: new Date().toISOString(),
     players: partial.skaters,
-  }), { expirationTtl: 7 * 24 * 60 * 60 });
+  }), { expirationTtl: 30 * 24 * 60 * 60 });
 
   await env.NHL_CACHE.put(`war_goalies_${season}`, JSON.stringify({
     schemaVersion: 2,
     season,
     computedAt: new Date().toISOString(),
     players: partial.goalies,
-  }), { expirationTtl: 7 * 24 * 60 * 60 });
+  }), { expirationTtl: 30 * 24 * 60 * 60 });
 
   // Persist the TOI-merged partial so the context stage doesn't need to
   // re-fetch TOI. (loadWARPartial reads the same key the chunks wrote
@@ -4668,13 +4671,19 @@ async function finalizeWARTablesOnly(env: Env, season: string = CURRENT_SEASON):
 
 async function finalizeLeagueContextOnly(env: Env, season: string = CURRENT_SEASON): Promise<void> {
   const partial = await loadWARPartial(env, season);
+  const skatersWithGP = Object.values(partial.skaters).filter(r => r.gamesPlayed >= 5).length;
+  if (skatersWithGP === 0) {
+    throw new Error(
+      `Refusing to write empty league_context_${season}: 0 skaters have gamesPlayed>=5 in war_partial_${season}. Run finalizeWARTables / war-finalize-tables first.`
+    );
+  }
   const context = await buildLeagueContext(
     env, partial.skaters, partial.goalies,
     partial.leagueCounters, partial.teamTotals,
     season,
   );
   await env.NHL_CACHE.put(`league_context_${season}`, JSON.stringify(context), {
-    expirationTtl: 7 * 24 * 60 * 60,
+    expirationTtl: 30 * 24 * 60 * 60,
   });
   console.log(`League context finalized for ${season}: marginalGoalsPerWin=${context.marginalGoalsPerWin.toFixed(3)}`);
 }
@@ -4699,17 +4708,47 @@ function blankSkaterRow(playerId: number): WARSkaterRow {
   };
 }
 
+// Fetch all rows from an api.nhle.com/stats/rest/en/* report endpoint.
+// As of late 2026, NHL Stats REST strictly requires isAggregate=false,
+// isGame=false, a supported sort field (playerId/teamId), bounded
+// pagination (limit<=100), and range syntax (seasonId<=X and seasonId>=X)
+// rather than seasonId=X / limit=-1.
+async function fetchNhlStatsAllPages<T = any>(
+  endpoint: string,
+  season: string,
+  sortProperty: string = 'playerId',
+  gameTypeId: number | null = 2,
+): Promise<T[]> {
+  const PAGE_SIZE = 100;
+  const sort = encodeURIComponent(JSON.stringify([{ property: sortProperty, direction: 'ASC' }]));
+  const clauses = [`seasonId<=${season}`, `seasonId>=${season}`];
+  if (gameTypeId != null) clauses.unshift(`gameTypeId=${gameTypeId}`);
+  const cayenneExp = encodeURIComponent(clauses.join(' and '));
+  const out: T[] = [];
+  for (let start = 0; start < 5000; start += PAGE_SIZE) {
+    const url = `https://api.nhle.com/stats/rest/en/${endpoint}?isAggregate=false&isGame=false&sort=${sort}&start=${start}&limit=${PAGE_SIZE}&cayenneExp=${cayenneExp}`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'NHL-Analytics-CacheWarmer/1.0', 'Accept': 'application/json' },
+    });
+    if (!res.ok) {
+      throw new Error(`NHL stats fetch failed for ${endpoint} (${season}, start=${start}): ${res.status}`);
+    }
+    const json: any = await res.json();
+    const rows: T[] = Array.isArray(json?.data) ? json.data : [];
+    out.push(...rows);
+    const total = typeof json?.total === 'number' ? json.total : null;
+    if (rows.length < PAGE_SIZE) break;
+    if (total != null && out.length >= total) break;
+  }
+  return out;
+}
+
 async function fetchSkaterTOI(season: string = CURRENT_SEASON): Promise<Array<{
   playerId: number; positionCode: string; teamAbbrevs: string;
   total: number; ev: number; pp: number; sh: number;
 }>> {
-  const url = `https://api.nhle.com/stats/rest/en/skater/timeonice?limit=-1&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'NHL-Analytics-CacheWarmer/1.0', 'Accept': 'application/json' },
-  });
-  if (!res.ok) throw new Error(`Skater TOI fetch failed for ${season}: ${res.status}`);
-  const json: any = await res.json();
-  return (json.data || []).map((p: any) => ({
+  const rows = await fetchNhlStatsAllPages<any>('skater/timeonice', season, 'playerId', 2);
+  return rows.map((p: any) => ({
     playerId: p.playerId,
     positionCode: p.positionCode,
     teamAbbrevs: p.teamAbbrevs,
@@ -4724,13 +4763,8 @@ async function fetchSkaterTOI(season: string = CURRENT_SEASON): Promise<Array<{
 async function fetchGoalieTOI(season: string = CURRENT_SEASON): Promise<Array<{
   playerId: number; teamAbbrevs: string; gamesPlayed: number; total: number;
 }>> {
-  const url = `https://api.nhle.com/stats/rest/en/goalie/summary?limit=-1&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
-  const res = await fetch(url, {
-    headers: { 'User-Agent': 'NHL-Analytics-CacheWarmer/1.0', 'Accept': 'application/json' },
-  });
-  if (!res.ok) throw new Error(`Goalie summary fetch failed for ${season}: ${res.status}`);
-  const json: any = await res.json();
-  return (json.data || []).map((p: any) => ({
+  const rows = await fetchNhlStatsAllPages<any>('goalie/summary', season, 'playerId', 2);
+  return rows.map((p: any) => ({
     playerId: p.playerId,
     teamAbbrevs: p.teamAbbrevs,
     gamesPlayed: p.gamesPlayed || 0,
@@ -4754,7 +4788,7 @@ async function buildLeagueContext(
   // /standings/{YYYY-MM-DD} pointed at end-of-regular-season — usually
   // mid-April of the season's end year. April 15 is a safe pick: every
   // post-2005 NHL regular season has ended on or after April 13.
-  const isCurrent = season === CURRENT_SEASON;
+  const isCurrent = season === safeComputeSeason();
   const endYear = season.slice(4); // e.g. "2025" for "20242025"
   const standingsUrl = isCurrent
     ? `https://api-web.nhle.com/v1/standings/now`
@@ -5310,10 +5344,19 @@ async function handleCron_War_Async(
     }
   }
   console.log(`WAR chunks done: ${teamsDone}/${NHL_TEAMS.length}`);
-  try { await finalizeWARTables(env, CURRENT_SEASON); }
-  catch (err) { console.error('WAR finalize-tables failed:', err); }
-  try { await finalizeLeagueContextOnly(env, CURRENT_SEASON); }
-  catch (err) { console.error('WAR finalize-context failed:', err); }
+  try {
+    await finalizeWARTables(env, CURRENT_SEASON);
+  } catch (err) {
+    console.error('WAR finalize-tables failed (skipping context overwrite):', err);
+    // Fallback: write tables without the heavy per-team shots merge, then
+    // only update league_context if table finalize actually succeeded.
+    try {
+      await finalizeWARTablesOnly(env, CURRENT_SEASON);
+      await finalizeLeagueContextOnly(env, CURRENT_SEASON);
+    } catch (fallbackErr) {
+      console.error('WAR finalize fallback also failed:', fallbackErr);
+    }
+  }
   console.log(`[6:30 UTC] done in ${Math.round((Date.now() - startTime) / 1000)}s`);
 }
 

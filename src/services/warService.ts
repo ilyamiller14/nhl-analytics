@@ -97,6 +97,22 @@ const rapmPositionMeansCache = new WeakMap<
   { F: { offense: number; defense: number; n: number }; D: { offense: number; defense: number; n: number } }
 >();
 
+function isLikelyGoalieRAPMEntry(entry: {
+  positionCohort?: string;
+  gp?: number;
+  minutes?: number;
+}): boolean {
+  if (entry.positionCohort === 'G') return true;
+  // Historical rapm-20252026.json (schema v5) tagged goalies as
+  // positionCohort:'F'. In real NHL data max skater 5v5 min/GP ≈ 22.4
+  // while starting goalies are ≥ 44 min/GP — 30 min/GP is a clean
+  // zero-overlap separator.
+  if (entry.gp && entry.gp > 0 && entry.minutes && entry.minutes / entry.gp > 30) {
+    return true;
+  }
+  return false;
+}
+
 function deriveRAPMPositionMeans(
   rapm: RAPMArtifact,
 ): { F: { offense: number; defense: number; n: number }; D: { offense: number; defense: number; n: number } } {
@@ -108,6 +124,7 @@ function deriveRAPMPositionMeans(
   };
   for (const entry of Object.values(rapm.players)) {
     if (entry.lowSample) continue;
+    if (isLikelyGoalieRAPMEntry(entry)) continue;
     const cohort = entry.positionCohort === 'D' ? 'D' : 'F';
     acc[cohort].offSum += entry.offense;
     acc[cohort].defSum += entry.defense;
@@ -138,6 +155,7 @@ function deriveRAPMDeploymentMedians(
 
   for (const entry of Object.values(rapm.players)) {
     if (entry.lowSample) continue;
+    if (isLikelyGoalieRAPMEntry(entry)) continue;
     if (!entry.gp || entry.gp < 35) continue;
     // Total game minutes = 5v5 minutes + PP minutes + PK minutes. The
     // artifact's `minutes` field is 5v5; ppMinutes/pkMinutes ride on
@@ -263,6 +281,7 @@ export interface WARResult {
     faceoffPossessionDiscount: number | null;
     turnoverShrinkage: number | null;
     finishingShrinkage: number | null;
+    hasRapm?: boolean;
     season: string;
   };
   dataComplete: boolean;      // true = all inputs available; false = missing fields
@@ -360,7 +379,7 @@ function percentileFromQuantiles(
   value: number,
   quantiles: Array<{ p: number; value: number }>
 ): number {
-  if (quantiles.length === 0) return 50;
+  if (!quantiles || quantiles.length === 0) return 50;
   const sorted = quantiles.slice().sort((a, b) => a.value - b.value);
   if (value <= sorted[0].value) {
     // Linear extrapolation below the lowest quantile toward 0.
@@ -723,7 +742,10 @@ export function computeSkaterWAR(
   const medianXGA60 =
     deploymentCell?.medianOnIceXGA60 ?? posStats.medianOnIceXGA60 ?? null;
   const teamAbbrev = row.teamAbbrevs?.split(',')?.[0]?.trim();
-  const teamTotal = context.teamTotals?.[teamAbbrev || ''] ?? null;
+  const teamTotal =
+    context.teamOnIceTotals?.[teamAbbrev || ''] ??
+    context.teamTotals?.[teamAbbrev || ''] ??
+    null;
 
   // RAPM-by-band medians for the principled-RAPM path. Lazy-derived from
   // the rapm artifact the first time we see it. Empty (null medians)
@@ -827,18 +849,12 @@ export function computeSkaterWAR(
     if (
       row.onIceXGF != null && row.onIceTOIAllSec != null && row.onIceTOIAllSec > 0
     ) {
-      // v5.9 audit: ORTHOGONAL CORRECTION per the clean-decomposition
-      // audit. The player's individual ixG enters as its own finishing
-      // component (iG − ixG shrunk by split-half r). If we also include
-      // the shooter's ixG inside the on-ice xGF rate that feeds this
-      // blend, the baseline vs league/team compares a rate that
-      // includes the shooter's chance-creation — double-counting. Strip
-      // ixG out of the numerator before the delta so evOffense only
-      // represents the NON-shooter on-ice xG (teammate + system + draw
-      // leverage). The finishing residual will still capture the
-      // shooter's ixG contribution separately.
-      const playerIxGPer60 = row.ixG / onIceHoursAllStrength;
-      const playerXGF60 = row.onIceXGF / onIceHoursAllStrength - playerIxGPer60;
+      // Keep player and baseline rates on the same all-5-skaters xGF/60
+      // basis. Previously this subtracted `playerIxGPer60` ONLY from
+      // `playerXGF60` without subtracting it from `offIceXGF/offIceHours`
+      // or `medianXGF60`, which systematically penalized every shooter by
+      // −0.7 to −1.2 xGF/60 on the fallback path.
+      const playerXGF60 = row.onIceXGF / onIceHoursAllStrength;
 
       let teamRelDelta: number | null = null;
       if (teamTotal && teamTotal.onIceTOI > row.onIceTOIAllSec) {
@@ -1257,6 +1273,7 @@ export function computeSkaterWAR(
       faceoffPossessionDiscount: context.faceoffPossessionDiscount ?? null,
       turnoverShrinkage: context.turnoverShrinkage ?? null,
       finishingShrinkage: context.finishingShrinkage ?? null,
+      hasRapm: !!(rapmEntry && (rapm as any)?.leaguePpXgfPerMin > 0),
       season,
     },
     dataComplete: true,
@@ -1297,6 +1314,7 @@ function skaterPlaceholder(
       faceoffPossessionDiscount: context.faceoffPossessionDiscount ?? null,
       turnoverShrinkage: context.turnoverShrinkage ?? null,
       finishingShrinkage: context.finishingShrinkage ?? null,
+      hasRapm: false,
       season: context.season,
     },
     dataComplete: false,

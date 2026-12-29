@@ -1,6 +1,7 @@
 name = "nhl-api-proxy"
 main = "src/index.ts"
 compatibility_date = "2026-02-08"
+workers_dev = true
 
 # Development settings
 [dev]

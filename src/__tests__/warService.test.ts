@@ -330,3 +330,86 @@ describe('computeGoalieWAR — invariants', () => {
     expect(res.gsaxPer60).toBeCloseTo(expected, 6);
   });
 });
+
+describe('computeSkaterWAR — math audit regression guards', () => {
+  it('excludes goalie-like entries (5v5 min/GP > 30) from RAPM F-top defense median & offense mean', () => {
+    const ctx = makeContext();
+    // 5 identical top-line forwards (16 5v5 min/GP + 3 PP min/GP = 19 min/GP -> F-top)
+    // plus 5 starting goalies erroneously tagged positionCohort:'F' (46 min/GP, def=-1.0).
+    const players: Record<string, any> = {};
+    for (let i = 1; i <= 5; i++) {
+      players[String(100 + i)] = {
+        offense: 0.2,
+        defense: -0.1,
+        offenseSE: 0.5,
+        defenseSE: 0.5,
+        shifts: 500,
+        minutes: 60 * 16,
+        ppMinutes: 60 * 3,
+        pkMinutes: 0,
+        gp: 60,
+        lowSample: false,
+        positionCohort: 'F',
+      };
+    }
+    for (let i = 1; i <= 5; i++) {
+      players[String(900 + i)] = {
+        offense: 0.9,
+        defense: -1.0,
+        offenseSE: 0.5,
+        defenseSE: 0.5,
+        shifts: 500,
+        minutes: 60 * 46,
+        ppMinutes: 0,
+        pkMinutes: 0,
+        gp: 60,
+        lowSample: false,
+        positionCohort: 'F',
+      };
+    }
+    const rapm: any = { season: '20252026', players };
+    const row: WARSkaterRow = {
+      ...kucherovLikeRow(),
+      playerId: 101,
+      positionCode: 'C',
+      gamesPlayed: 60,
+      toiTotalSeconds: 60 * 19 * 60,
+      toiEvSeconds: 60 * 16 * 60,
+    };
+    const res = computeSkaterWAR(row, ctx, rapm);
+    // All 5 real forwards have identical offense (0.2) and defense (-0.1),
+    // so after excluding goalies both EV offense and EV defense must be 0.
+    expect(res.components.evOffense).toBeCloseTo(0, 5);
+    expect(res.components.evDefense).toBeCloseTo(0, 5);
+  });
+
+  it('fallback EV offense keeps player and league-median on the same all-5-skaters xGF/60 basis', () => {
+    const ctx = makeContext({ teamTotals: undefined });
+    const row: WARSkaterRow = {
+      ...kucherovLikeRow(),
+      onIceTOIAllSec: 10 * 3600,
+      onIceXGF: 26, // exactly 2.60 xGF/60 = league median
+      ixG: 12,      // high-volume shooter (1.20 ixG/60)
+    };
+    const res = computeSkaterWAR(row, ctx, null);
+    // Must be 0 (not penalized by -1.20 × 10 × 0.2 = -2.4 goals!)
+    expect(res.components.evOffense).toBeCloseTo(0, 5);
+  });
+
+  it('prefers skater-summed teamOnIceTotals over mismatched 1x/5x raw teamTotals', () => {
+    const ctx = makeContext({
+      teamTotals: { TBL: { xGF: 40, xGA: 36, onIceTOI: 100 * 3600 } }, // 5x TOI mismatch (0.40 xGF/60!)
+      teamOnIceTotals: { TBL: { xGF: 260, xGA: 260, onIceTOI: 100 * 3600 } }, // exact 2.60 / 2.60 xG/60
+    });
+    const row: WARSkaterRow = {
+      ...kucherovLikeRow(),
+      teamAbbrevs: 'TBL',
+      onIceTOIAllSec: 10 * 3600,
+      onIceXGF: 26, // exactly 2.60 xGF/60 = both team off-ice AND league median
+      onIceXGA: 26, // exactly 2.60 xGA/60 = both team off-ice AND league median
+    };
+    const res = computeSkaterWAR(row, ctx, null);
+    expect(res.components.evOffense).toBeCloseTo(0, 5);
+    expect(res.components.evDefense).toBeCloseTo(0, 5);
+  });
+});

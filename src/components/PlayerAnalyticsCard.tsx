@@ -553,19 +553,12 @@ export default function PlayerAnalyticsCard({
               enough GP, no artifact), fall back to P/GP and +/-. */}
           <div className="hero-stats-row">
             <HeroStat label="PTS" value={points} sub={`${goals}G · ${assists}A`} />
-            {warResult && warResult.dataComplete ? (() => {
-              // ALWAYS show the symmetric WAR_per_82 as the headline.
+            {warResult && warResult.dataComplete && warResult.gamesPlayed >= 35 ? (() => {
+              // ALWAYS show the symmetric WAR_per_82 as the headline for stabilized samples.
               // CLAUDE.md hard rule: WAR_market is the defense-clipped
               // variant used by surplusValueService for market value
               // estimates ONLY. It must never be the headline label
               // — the wins-accounting framing has to stay honest.
-              //
-              // When the two variants diverge meaningfully (i.e., the
-              // player has a deep-negative EV defense coefficient that
-              // gets clipped for market purposes — Bedard-on-Chicago
-              // pattern), surface MKT WAR/82 in the SUB-line so the
-              // adjacent surplus number isn't unexplained, but keep the
-              // hero value tied to the symmetric WAR.
               const headline = warResult.WAR_per_82;
               const diverges = Math.abs(
                 warResult.WAR_market_per_82 - warResult.WAR_per_82
@@ -574,10 +567,6 @@ export default function PlayerAnalyticsCard({
               const value = headline >= 0
                 ? `+${headline.toFixed(2)}`
                 : headline.toFixed(2);
-              // Avoid showing warResult.gamesPlayed in the sub — it's the
-              // WAR-table snapshot count which can lag the live NHL-API
-              // gamesPlayed shown in the rate stats and footer. Mixing two
-              // GP counts on one card reads as broken.
               const sub = diverges && surplus != null
                 ? `MKT WAR/82: ${warResult.WAR_market_per_82 >= 0 ? '+' : ''}${warResult.WAR_market_per_82.toFixed(2)}`
                 : `${warResult.WAR.toFixed(2)} cum WAR`;
@@ -624,6 +613,12 @@ export default function PlayerAnalyticsCard({
                   />
                 );
               })()
+            ) : analytics?.individualXG ? (
+              <HeroStat
+                label="G - xG"
+                value={`${analytics.individualXG.goalsAboveExpected >= 0 ? '+' : ''}${analytics.individualXG.goalsAboveExpected.toFixed(2)}`}
+                sub={`${goals}G vs ${analytics.individualXG.ixG.toFixed(2)} ixG`}
+              />
             ) : (
               <HeroStat
                 label="+/-"
@@ -647,7 +642,7 @@ export default function PlayerAnalyticsCard({
                that the WAR is not yet stabilized rather than letting
                the card silently look like elite-tier.
           ============================================================ */}
-      {(warLeagueRank || (warResult && warResult.gamesPlayed > 0 && warResult.gamesPlayed < 35)) && (
+      {(warLeagueRank || (warResult && warResult.gamesPlayed > 0 && warResult.gamesPlayed < 35) || (!warResult && analytics?.individualXG)) && (
         <div className="card-context-band">
           {warLeagueRank && (
             <span className="context-chip context-chip-rank">
@@ -659,7 +654,12 @@ export default function PlayerAnalyticsCard({
           )}
           {warResult && warResult.gamesPlayed > 0 && warResult.gamesPlayed < 35 && (
             <span className="context-chip context-chip-warn" title="WAR stabilizes around 35 GP per Schuckers (~1000 plays). Below that, year-over-year repeatability of the rate is noisy.">
-              Sample: {warResult.gamesPlayed} GP · WAR not yet stabilized
+              Sample: {warResult.gamesPlayed} GP · Category Rates (WAR not yet stabilized)
+            </span>
+          )}
+          {gamesPlayed > 0 && gamesPlayed < 35 && analytics?.individualXG && (
+            <span className={`context-chip ${analytics.individualXG.goalsAboveExpected >= 0 ? 'context-chip-pos' : 'context-chip-neg'}`} title="Goals Above Expected (G-xG) measures finishing efficiency relative to shot locations and angles.">
+              Finishing: {analytics.individualXG.goalsAboveExpected >= 0 ? '+' : ''}{analytics.individualXG.goalsAboveExpected.toFixed(2)} G-xG ({analytics.individualXG.ixG.toFixed(2)} ixG on {shots || analytics.totalShots || 0} shots)
             </span>
           )}
         </div>
@@ -720,6 +720,21 @@ export default function PlayerAnalyticsCard({
               <div className="rate-stat">
                 <span className="rate-value">{shPct.toFixed(1)}%</span>
                 <span className="rate-label">SH%</span>
+              </div>
+            )}
+            {analytics?.individualXG && (
+              <div className="rate-stat">
+                <span className={`rate-value ${analytics.individualXG.goalsAboveExpected >= 0 ? 'positive' : 'negative'}`}>
+                  {analytics.individualXG.goalsAboveExpected >= 0 ? '+' : ''}
+                  {analytics.individualXG.goalsAboveExpected.toFixed(2)}
+                </span>
+                <span className="rate-label" title="Goals minus individual expected goals">G - xG</span>
+              </div>
+            )}
+            {analytics?.individualXG && (
+              <div className="rate-stat">
+                <span className="rate-value">{analytics.individualXG.ixG.toFixed(2)}</span>
+                <span className="rate-label" title="Individual expected goals based on shot quality">ixG</span>
               </div>
             )}
           </div>
@@ -791,7 +806,7 @@ export default function PlayerAnalyticsCard({
                 <div className="share-war-breakdown">
                   <WARBreakdown
                     result={warResult}
-                    title="Wins Above Replacement"
+                    title={warResult.gamesPlayed < 35 ? `Category Breakdown (${warResult.gamesPlayed} GP Sample)` : "Wins Above Replacement"}
                     width={1080}
                     compact
                   />
@@ -843,13 +858,10 @@ export default function PlayerAnalyticsCard({
       <div className="bottom-columns">
         {/* Left Column: rolling + individual xG + on-ice xG */}
         <div className="bottom-col-left">
-          {/* Rolling 10-Game Metrics. Jargon relabelled for the
-              casual fan: CF% → "Shot share", PDO → "Luck index",
-              xG% → "Chance share". ixG is elsewhere — redundant
-              individual-xG block has been removed. */}
+          {/* Rolling Metrics */}
           {latestRolling && (
             <div className="rolling-section">
-              <h3 className="section-title">Last 10 Games</h3>
+              <h3 className="section-title">{gamesPlayed < 10 ? `Season Sample (${gamesPlayed} GP)` : 'Last 10 Games'}</h3>
               <div className="rolling-metrics-grid">
                 <div className="rolling-metric">
                   <span className={`rolling-value ${latestRolling.rollingPDO >= 100 ? 'hot' : 'cold'}`}>
@@ -883,12 +895,38 @@ export default function PlayerAnalyticsCard({
             </div>
           )}
 
-          {/* On-Ice Expected Goals. Only the differential (xG+/-) and
-              the percentage survive the share-card edit — raw xGF /
-              xGA counts were redundant once xG% is shown. */}
+          {/* Individual xG & Finishing Section */}
+          {analytics?.individualXG && (
+            <div className="xg-section individual-xg">
+              <div className="xg-section-header">Individual Finishing (xG vs Goals)</div>
+              <div className="xg-summary">
+                <div className="xg-item">
+                  <span className="xg-value">{analytics.individualXG.ixG.toFixed(2)}</span>
+                  <span className="xg-label">ixG</span>
+                </div>
+                <div className="xg-item">
+                  <span className="xg-value">{goals}</span>
+                  <span className="xg-label">Actual Goals</span>
+                </div>
+                <div className="xg-item xg-diff">
+                  <span className={`xg-value ${analytics.individualXG.goalsAboveExpected >= 0 ? 'positive' : 'negative'}`}>
+                    {analytics.individualXG.goalsAboveExpected >= 0 ? '+' : ''}
+                    {analytics.individualXG.goalsAboveExpected.toFixed(2)}
+                  </span>
+                  <span className="xg-label">G - xG</span>
+                </div>
+                <div className="xg-item">
+                  <span className="xg-value">{analytics.individualXG.ixGPerGame.toFixed(2)}</span>
+                  <span className="xg-label">ixG / GP</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* On-Ice Expected Goals */}
           {analytics && (analytics.onIceXG || analytics.xGMetrics) && (
             <div className="xg-section on-ice-xg">
-              <div className="xg-section-header">Expected Goals (On Ice)</div>
+              <div className="xg-section-header">On-Ice Team Impact</div>
               {percentiles && (
                 <div className="gauges-grid">
                   <MetricGauge
@@ -900,11 +938,11 @@ export default function PlayerAnalyticsCard({
                 </div>
               )}
               <div className="xg-summary">
-                <div className="xg-item" hidden>
+                <div className="xg-item">
                   <span className="xg-value">{((analytics.onIceXG || analytics.xGMetrics)?.xGF ?? 0).toFixed(2)}</span>
                   <span className="xg-label">xGF</span>
                 </div>
-                <div className="xg-item" hidden>
+                <div className="xg-item">
                   <span className="xg-value">{((analytics.onIceXG || analytics.xGMetrics)?.xGA ?? 0).toFixed(2)}</span>
                   <span className="xg-label">xGA</span>
                 </div>
@@ -948,58 +986,46 @@ export default function PlayerAnalyticsCard({
             replacement). If WAR tables haven't loaded, fall back to
             the previous xG trend + shot map content. */}
         <div className="bottom-col-right">
-          {warResult ? (
-            <div className="share-war-breakdown">
-              <WARBreakdown
-                result={warResult}
-                title="Wins Above Replacement"
-                width={380}
-              />
-            </div>
-          ) : (
-            <>
-              {(() => {
-                const metricsToShow = (rollingMetrics && rollingMetrics.length > 0)
-                  ? rollingMetrics
-                  : analytics?.rollingMetrics;
-                return metricsToShow && metricsToShow.length > 1 ? (
-                  <div className="xg-chart-container">
-                    <XGTimeSeriesChart
-                      rollingMetrics={metricsToShow}
-                      width={340}
-                      height={120}
-                      showLabels={true}
-                    />
-                  </div>
-                ) : null;
-              })()}
-              <div className="dna-and-shots">
-                {dnaData && (
-                  <PlayerDNARadar axes={dnaData.axes} archetype={dnaData.archetype} />
-                )}
-                {(() => {
-                  const shotsToShow = shotEvents || analytics?.playerShots;
-                  if (!shotsToShow || shotsToShow.length === 0) return null;
-                  // HockeyViz-style xG-weighted, KDE-smoothed signature panel.
-                  // xG weighting reads "danger generation" instead of just
-                  // "shot volume" — a slot tip outweighs a point shot. KDE
-                  // smoothing makes low-sample players (2nd-3rd line
-                  // forwards, 5/6 D) look like coherent patterns rather
-                  // than scatter noise.
-                  return (
-                    <div className="shot-map-container">
-                      <SpatialSignaturePanel
-                        shots={shotsToShow}
-                        width={380}
-                        height={170}
-                        smoothSigma={1.2}
-                      />
-                    </div>
-                  );
-                })()}
+          {(() => {
+            const metricsToShow = (rollingMetrics && rollingMetrics.length > 0)
+              ? rollingMetrics
+              : analytics?.rollingMetrics;
+            return metricsToShow && metricsToShow.length > 1 ? (
+              <div className="xg-chart-container">
+                <XGTimeSeriesChart
+                  rollingMetrics={metricsToShow}
+                  width={340}
+                  height={120}
+                  showLabels={true}
+                />
               </div>
-            </>
-          )}
+            ) : null;
+          })()}
+          <div className="dna-and-shots">
+            {dnaData && (
+              <PlayerDNARadar axes={dnaData.axes} archetype={dnaData.archetype} />
+            )}
+            {(() => {
+              const shotsToShow = shotEvents || analytics?.playerShots;
+              if (!shotsToShow || shotsToShow.length === 0) return null;
+              // HockeyViz-style xG-weighted, KDE-smoothed signature panel.
+              // xG weighting reads "danger generation" instead of just
+              // "shot volume" — a slot tip outweighs a point shot. KDE
+              // smoothing makes low-sample players (2nd-3rd line
+              // forwards, 5/6 D) look like coherent patterns rather
+              // than scatter noise.
+              return (
+                <div className="shot-map-container">
+                  <SpatialSignaturePanel
+                    shots={shotsToShow}
+                    width={380}
+                    height={170}
+                    smoothSigma={1.2}
+                  />
+                </div>
+              );
+            })()}
+          </div>
         </div>
       </div>
       )}

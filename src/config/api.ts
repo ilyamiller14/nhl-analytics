@@ -42,3 +42,45 @@ export function getNhlStatsUrl(path: string): string {
 export function getNhlSearchUrl(path: string): string {
   return `${API_CONFIG.NHL_SEARCH}${path}`;
 }
+
+/**
+ * Fetch all rows from an api.nhle.com/stats/rest/en/* report endpoint.
+ * As of late 2026, NHL Stats REST rejects `limit=-1`, `seasonId=X`, and
+ * missing `sort`. This helper uses `isAggregate=false&isGame=false`,
+ * explicit sort, bounded pagination (`limit=100`), and range filters
+ * (`seasonId<=X and seasonId>=X`).
+ */
+export async function fetchNhlStatsAllPages<T = any>(
+  endpoint: string,
+  season: string,
+  options: {
+    sortProperty?: string;
+    gameTypeId?: number | null;
+    extraClauses?: string[];
+  } = {},
+): Promise<T[]> {
+  const { sortProperty = 'playerId', gameTypeId = 2, extraClauses = [] } = options;
+  const PAGE_SIZE = 100;
+  const sort = encodeURIComponent(JSON.stringify([{ property: sortProperty, direction: 'ASC' }]));
+  const clauses = [`seasonId<=${season}`, `seasonId>=${season}`, ...extraClauses];
+  if (gameTypeId != null) clauses.unshift(`gameTypeId=${gameTypeId}`);
+  const cayenneExp = encodeURIComponent(clauses.join(' and '));
+
+  const out: T[] = [];
+  for (let start = 0; start < 5000; start += PAGE_SIZE) {
+    const url = getNhlStatsUrl(
+      `${endpoint}?isAggregate=false&isGame=false&sort=${sort}&start=${start}&limit=${PAGE_SIZE}&cayenneExp=${cayenneExp}`
+    );
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`NHL stats fetch failed for ${endpoint} (${season}, start=${start}): ${res.status}`);
+    }
+    const json = await res.json();
+    const rows: T[] = Array.isArray(json?.data) ? json.data : [];
+    out.push(...rows);
+    const total = typeof json?.total === 'number' ? json.total : null;
+    if (rows.length < PAGE_SIZE) break;
+    if (total != null && out.length >= total) break;
+  }
+  return out;
+}

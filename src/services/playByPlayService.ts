@@ -184,6 +184,11 @@ export async function fetchGamePlayByPlay(gameId: number): Promise<GamePlayByPla
     };
 
     plays.forEach((play: any, index: number) => {
+      // Exclude shootout rounds — SO attempts/goals are not official
+      // regular-season goals, shots, ixG, or goalie GSAx.
+      if (play.periodDescriptor?.periodType === 'SO' || (play.periodDescriptor?.number ?? 0) >= 5) {
+        return;
+      }
       // Extract shots
       if (
         play.typeDescKey === 'shot-on-goal' ||

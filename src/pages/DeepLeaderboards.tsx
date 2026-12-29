@@ -15,7 +15,7 @@ import { computeSkaterWAR, computeGoalieWAR } from '../services/warService';
 import { loadWARTables, type WARTables } from '../services/warTableService';
 import { loadRAPM, type RAPMArtifact } from '../services/rapmService';
 import { loadContracts } from '../services/contractService';
-import { getNhlStatsUrl } from '../config/api';
+import { fetchNhlStatsAllPages } from '../config/api';
 import RAPMScatter from '../components/charts/RAPMScatter';
 import PlayerComparisonCard from '../components/PlayerComparisonCard';
 import type { ComparisonPlayer } from '../components/PlayerComparisonCard';
@@ -166,7 +166,19 @@ function resolveCapHit(
   return null;
 }
 
+/**
+ * Normalize multi-team strings from in-season trades (e.g. "PIT,EDM" or "EDM,PIT").
+ * Attributes the player to their final/latest team in the sequence so the franchise
+ * table never spawns duplicate or hyphenated phantom teams.
+ */
+function normalizeTeamCode(rawTeam: string): string {
+  if (!rawTeam) return '';
+  const parts = rawTeam.split(',').map(t => t.trim()).filter(Boolean);
+  return parts[parts.length - 1] || rawTeam.trim();
+}
+
 export default function DeepLeaderboards() {
+  const [selectedSeason, setSelectedSeason] = useState<'20252026' | '20262027'>('20252026');
   const [tables, setTables] = useState<WARTables | null>(null);
   const [rapm, setRapm] = useState<RAPMArtifact | null>(null);
   const [loadingErr, setLoadingErr] = useState<string | null>(null);
@@ -271,25 +283,20 @@ export default function DeepLeaderboards() {
   useEffect(() => {
     if (!tables) return;
     const season = tables.context.season;
-    const query = `?limit=-1&cayenneExp=seasonId=${season}%20and%20gameTypeId=2`;
-    fetch(getNhlStatsUrl(`/skater/summary${query}`))
-      .then(r => r.ok ? r.json() : { data: [] })
-      .then((j: any) => {
-        // Merge into existing map so the goalie fetch (which may
-        // resolve first) doesn't get clobbered.
+    fetchNhlStatsAllPages<any>('/skater/summary', season, { sortProperty: 'playerId', gameTypeId: 2 })
+      .then((rows) => {
         setPlayerNames(prev => {
           const m = new Map(prev);
-          for (const p of (j.data || [])) m.set(p.playerId, p.skaterFullName);
+          for (const p of rows) m.set(p.playerId, p.skaterFullName);
           return m;
         });
       })
       .catch(() => {});
-    fetch(getNhlStatsUrl(`/goalie/summary${query}`))
-      .then(r => r.ok ? r.json() : { data: [] })
-      .then((j: any) => {
+    fetchNhlStatsAllPages<any>('/goalie/summary', season, { sortProperty: 'playerId', gameTypeId: 2 })
+      .then((rows) => {
         setPlayerNames(prev => {
           const m = new Map(prev);
-          for (const p of (j.data || [])) m.set(p.playerId, p.goalieFullName);
+          for (const p of rows) m.set(p.playerId, p.goalieFullName);
           return m;
         });
       })
@@ -440,6 +447,7 @@ export default function DeepLeaderboards() {
 
   const teamRows = useMemo<TeamRow[]>(() => {
     if (!tables) return [];
+    const totals = tables.context.teamTotals;
     const agg = new Map<string, TeamRow>();
     const blankTeam = (team: string): TeamRow => ({
       team, goals: 0, xG: 0, xGA: 0, gax: 0, goalDiff: 0, shots: 0,
@@ -447,10 +455,25 @@ export default function DeepLeaderboards() {
       skaterCount: 0, goalieGSAx: 0, goalieWARSum: 0,
       skaterWARSum: 0, totalWAR: 0,
     });
+
+    // Seed the map with canonical franchise totals first (prevents phantom/duplicate team rows)
+    if (totals) {
+      for (const [abbrev, tot] of Object.entries(totals)) {
+        const t = blankTeam(abbrev);
+        t.xG = tot.xGF;
+        t.xGA = tot.xGA;
+        t.onIceTOIHours = tot.onIceTOI / 3600;
+        agg.set(abbrev, t);
+      }
+    }
+
     for (const r of skaterRows) {
-      if (!r.team) continue;
-      let t = agg.get(r.team);
-      if (!t) { t = blankTeam(r.team); agg.set(r.team, t); }
+      const team = normalizeTeamCode(r.team);
+      if (!team) continue;
+      // Only aggregate into real NHL teams if totals is populated
+      if (totals && !totals[team]) continue;
+      let t = agg.get(team);
+      if (!t) { t = blankTeam(team); agg.set(team, t); }
       t.goals += r.iG;
       t.shots += r.sog;
       t.primaryAssists += r.primaryAssists;
@@ -460,38 +483,32 @@ export default function DeepLeaderboards() {
       // playmaking, penalties, and replacement adjustment are per-player.
       t.skaterWARSum += r.WAR;
     }
-    // Team xG / xGA / TOI come directly from league_context.teamTotals.
-    // If absent (older worker build), fall back to per-player onIceXGF/A
-    // sums — over-counts by ~5× since every shot is on-ice for 5 skaters
-    // simultaneously, so we divide to approximate the unique total.
-    const totals = tables.context.teamTotals;
-    if (totals) {
-      for (const [abbrev, tot] of Object.entries(totals)) {
-        let t = agg.get(abbrev);
-        if (!t) { t = blankTeam(abbrev); agg.set(abbrev, t); }
-        t.xG = tot.xGF;
-        t.xGA = tot.xGA;
-        t.onIceTOIHours = tot.onIceTOI / 3600;
-      }
-    } else {
+
+    if (!totals) {
       // Fallback: approximate team totals from per-player on-ice sums.
       for (const r of skaterRows) {
-        if (!r.team) continue;
-        let t = agg.get(r.team);
-        if (!t) { t = blankTeam(r.team); agg.set(r.team, t); }
+        const team = normalizeTeamCode(r.team);
+        if (!team) continue;
+        let t = agg.get(team);
+        if (!t) { t = blankTeam(team); agg.set(team, t); }
         t.xG += r.onIceXGF;
         t.xGA += r.onIceXGA;
       }
       // Divide by ~5 to approximate unique totals (5 skaters on ice).
       for (const t of agg.values()) { t.xG /= 5; t.xGA /= 5; }
     }
+
     for (const g of goalieRows) {
-      if (!g.team) continue;
-      let t = agg.get(g.team);
-      if (!t) { t = blankTeam(g.team); agg.set(g.team, t); }
+      const team = normalizeTeamCode(g.team);
+      if (!team) continue;
+      // Only aggregate into real NHL teams if totals is populated
+      if (totals && !totals[team]) continue;
+      let t = agg.get(team);
+      if (!t) { t = blankTeam(team); agg.set(team, t); }
       t.goalieGSAx += g.GSAx;
       t.goalieWARSum += g.WAR;
     }
+
     for (const t of agg.values()) {
       t.gax = t.goals - t.xG;
       // Approx goal diff (expected): xG - xGA (team-neutral proxy for
@@ -770,6 +787,17 @@ export default function DeepLeaderboards() {
       </div>
 
       <div className="deep-toolbar">
+        <label className="deep-filter-label deep-season-filter">
+          Season:
+          <select
+            className="deep-select deep-season-select"
+            value={selectedSeason}
+            onChange={e => setSelectedSeason(e.target.value as '20252026' | '20262027')}
+          >
+            <option value="20252026">2025–26 (Full Season · 1,312 GP)</option>
+            <option value="20262027">2026–27 (Current · Early Sample)</option>
+          </select>
+        </label>
         <input
           className="deep-search"
           placeholder="Search player or team…"
@@ -817,6 +845,15 @@ export default function DeepLeaderboards() {
           </>
         )}
       </div>
+      {selectedSeason === '20262027' && (
+        <div className="deep-early-banner">
+          <div className="deep-early-icon">ℹ️</div>
+          <div className="deep-early-text">
+            <strong>2026–27 Early Sample Notice:</strong> The 2026–27 regular season is currently in its opening games (~3–4 GP). League-wide Ridge-Regression RAPM and WAR leaderboards require at least 35 GP to isolate true skater impact from early-season shooting volatility. 
+            Live 2026–27 per-game tracking, G−xG finishing rates, and early breakdown share cards are active on <Link to="/search">Player Profiles</Link>. The league leaderboards below reflect the stabilized <strong>2025–26</strong> qualified season.
+          </div>
+        </div>
+      )}
       {mode === 'skaters' && gemsOnly && (
         <div className="deep-gem-banner">
           <strong>Hidden-gem filter:</strong> below-median cap hit AND above-median WAR. Because v3 WAR now

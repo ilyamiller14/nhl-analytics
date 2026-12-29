@@ -9,7 +9,7 @@
  */
 
 import { CacheManager, ANALYTICS_CACHE } from '../utils/cacheUtils';
-import { API_CONFIG } from '../config/api';
+import { API_CONFIG, fetchNhlStatsAllPages } from '../config/api';
 import { getCurrentSeason } from '../utils/seasonUtils';
 
 // NHL API response types (partial — only fields we use)
@@ -150,7 +150,10 @@ export async function fetchTeamData(teamAbbrev: string): Promise<TeamData | null
       fetch(`${API_CONFIG.NHL_WEB}/roster/${teamAbbrev}/current`),
       fetch(`${API_CONFIG.NHL_WEB}/club-schedule-season/${teamAbbrev}/now`),
       fetch(`${API_CONFIG.NHL_WEB}/standings/now`),
-      fetch(`${API_CONFIG.NHL_STATS}/team/summary?cayenneExp=seasonId=${getCurrentSeason()}`),
+      fetchNhlStatsAllPages<any>('/team/summary', getCurrentSeason(), {
+        sortProperty: 'teamId',
+        gameTypeId: 2,
+      }).then((rows) => new Response(JSON.stringify({ data: rows }), { status: 200 })),
     ]);
 
     // At minimum, we need standings data

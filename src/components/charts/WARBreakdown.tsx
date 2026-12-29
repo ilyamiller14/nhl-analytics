@@ -150,8 +150,10 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'Power play',
       value: c.powerPlay,
       color: "",
-      desc: 'PP xGF contribution above what a league-average PP skater would produce in the same PP minutes. Share-weighted by actual on-ice skater count during each PP window.',
-      pending: c.powerPlay === 0 && (!result.gamesPlayed || result.gamesPlayed === 0),
+      desc: s.hasRapm === false
+        ? 'Requires a RAPM artifact for this season — not yet built.'
+        : 'PP xGF contribution above what a league-average PP skater would produce in the same PP minutes. Share-weighted by actual on-ice skater count during each PP window.',
+      pending: s.hasRapm === false || (c.powerPlay === 0 && (!result.gamesPlayed || result.gamesPlayed === 0)),
       sourceLabel: 'rapm artifact.ppXGF − leaguePpXgfPerMin × ppMinutes',
     },
     {
@@ -159,8 +161,10 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'Penalty kill',
       value: c.penaltyKill,
       color: "",
-      desc: 'PK defensive value — expected opposing xG at league PK rate minus opposing xG actually allowed while this player defended. Positive = team gave up less than average PK while this skater was on.',
-      pending: c.penaltyKill === 0 && (!result.gamesPlayed || result.gamesPlayed === 0),
+      desc: s.hasRapm === false
+        ? 'Requires a RAPM artifact for this season — not yet built.'
+        : 'PK defensive value — expected opposing xG at league PK rate minus opposing xG actually allowed while this player defended. Positive = team gave up less than average PK while this skater was on.',
+      pending: s.hasRapm === false || (c.penaltyKill === 0 && (!result.gamesPlayed || result.gamesPlayed === 0)),
       sourceLabel: 'rapm artifact.pkXGA − leaguePkXgaPerMin × pkMinutes (sign-flipped)',
     },
     {
@@ -203,10 +207,10 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
     },
     {
       key: 'replacement',
-      label: 'vs replacement',
+      label: 'Avg vs replacement',
       value: c.replacementAdjust,
       color: "",
-      desc: `Replacement = 13th F / 7th D by team-TOI cohort (Evolving-Hockey methodology); ${result.position} cohort mean ${s.replacementGARPerGame.toFixed(3)} GAR/game this season`,
+      desc: `Average skater value above replacement (13th F / 7th D by team-TOI cohort, Evolving-Hockey methodology); ${result.position} cohort mean ${s.replacementGARPerGame.toFixed(3)} GAR/game this season. Total WAR = (player − avg) + (avg − replacement).`,
       pending: false,
       sourceLabel: `league_context.skaters.${result.position}.replacementGARPerGame`,
     },
@@ -348,7 +352,6 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        height="auto"
         preserveAspectRatio="xMidYMid meet"
         className="war-svg"
         role="img"
@@ -408,7 +411,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
                     textAnchor="middle" fontSize={compact ? 18 : 9}
                     fill="#e2e8f0" fontWeight={600}
                     data-pending="true">
-                    data pending
+                    {seg.key === 'powerPlay' || seg.key === 'penaltyKill' ? 'no RAPM' : 'data pending'}
                   </text>
                 </g>
               ) : (
@@ -500,7 +503,9 @@ source: ${seg.sourceLabel}`}
                 y1={y - 4} y2={y - 4}
                 stroke="rgba(148, 163, 184, 0.3)" />
               <text x={pad.left - 10} y={y + rowHeight / 2 + (compact ? 8 : 4)}
-                textAnchor="end" fontSize={compact ? 46 : 13} fill="#f3f4f6" fontWeight={700}>Total WAR</text>
+                textAnchor="end" fontSize={compact ? 46 : 13} fill="#f3f4f6" fontWeight={700}>
+                {result.gamesPlayed < 35 ? 'Total Impact' : 'Total WAR'}
+              </text>
               <rect x={barStartX} y={y} width={Math.max(cumW, 1)} height={rowHeight}
                 fill={mainColor} rx={2}>
                 <title>{`Total WAR — cumulative: ${fmt(cum)} wins · 82-GP pace: ${fmt(proj)} wins`}</title>

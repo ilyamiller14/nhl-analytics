@@ -460,60 +460,8 @@ function MetricRow({
         {!compact && <span className="wh-metric-unit">{metric.unit}</span>}
       </div>
       <div className="wh-metric-spark">
-        <svg viewBox={`0 0 ${VB_W} ${VB_H}`} preserveAspectRatio="none" className="wh-spark-svg">
-          {/* Zero baseline */}
-          <line
-            x1={PAD_X}
-            x2={VB_W - PAD_X}
-            y1={zeroY}
-            y2={zeroY}
-            stroke={COLOR_LINE}
-            strokeDasharray="2 2"
-          />
-          {/* Connecting segments between consecutive non-null points */}
-          {segments.map(([x1, y1, x2, y2], i) => (
-            <line
-              key={`seg-${i}`}
-              x1={x1}
-              y1={y1}
-              x2={x2}
-              y2={y2}
-              stroke={COLOR_LINE}
-              strokeWidth={1.5}
-            />
-          ))}
-        </svg>
-        {/* HTML overlay for dots + labels — both rendered above the SVG so
-            dots stay perfectly round (the SVG uses preserveAspectRatio="none"
-            which stretches any <circle> into an ellipse in this wide
-            column) and labels render at native font size. The yPct
-            mirrors the SVG's yFor() formula so dots line up vertically
-            with where the connecting line meets them. */}
-        <div className="wh-spark-overlay" aria-hidden="true">
-          {series.map((p, i) => {
-            // Skip null data points entirely — no dot, no placeholder.
-            // Honest representation: if the worker artifact didn't ship
-            // the field for this season (e.g. PP/PK with no historical
-            // RAPM), draw nothing rather than "+0.0" or a hollow dot
-            // that suggests "we measured this and it was zero".
-            if (p.value == null) return null;
-            const xPct = labelOverlays[i].xPct;
-            const yPct = (yFor(p.value) / VB_H) * 100;
-            return (
-              <span
-                key={`dot-${p.season}`}
-                className="wh-spark-dot"
-                style={{
-                  left: `${xPct}%`,
-                  top: `${yPct}%`,
-                  background: colorForValue(p.value),
-                  borderColor: 'transparent',
-                }}
-              />
-            );
-          })}
+        <div className="wh-spark-labels" aria-hidden="true">
           {labelOverlays.map(o => {
-            // Same null-skip rule for the value labels.
             if (o.value == null) return null;
             const isFirst = o.idx === 0;
             const isLast = o.idx === series.length - 1;
@@ -538,6 +486,52 @@ function MetricRow({
               </span>
             );
           })}
+        </div>
+        <div className="wh-spark-track">
+          <svg viewBox={`0 0 ${VB_W} ${VB_H}`} preserveAspectRatio="none" className="wh-spark-svg">
+            {/* Zero baseline */}
+            <line
+              x1={PAD_X}
+              x2={VB_W - PAD_X}
+              y1={zeroY}
+              y2={zeroY}
+              stroke={COLOR_LINE}
+              strokeDasharray="2 2"
+            />
+            {/* Connecting segments between consecutive non-null points */}
+            {segments.map(([x1, y1, x2, y2], i) => (
+              <line
+                key={`seg-${i}`}
+                x1={x1}
+                y1={y1}
+                x2={x2}
+                y2={y2}
+                stroke={COLOR_LINE}
+                strokeWidth={1.5}
+              />
+            ))}
+          </svg>
+          {/* HTML overlay for dots only — keeps dots perfectly round despite
+              preserveAspectRatio="none" on the connecting line SVG. */}
+          <div className="wh-spark-overlay" aria-hidden="true">
+            {series.map((p, i) => {
+              if (p.value == null) return null;
+              const xPct = labelOverlays[i].xPct;
+              const yPct = (yFor(p.value) / VB_H) * 100;
+              return (
+                <span
+                  key={`dot-${p.season}`}
+                  className="wh-spark-dot"
+                  style={{
+                    left: `${xPct}%`,
+                    top: `${yPct}%`,
+                    background: colorForValue(p.value),
+                    borderColor: 'transparent',
+                  }}
+                />
+              );
+            })}
+          </div>
         </div>
       </div>
       <div
@@ -657,20 +651,22 @@ export default function WARHistoryStrip({
       <div className="wh-axis" aria-hidden="true">
         <div className="wh-axis-spacer-left" />
         <div className="wh-axis-track">
-          {seasonLabels.map((label, i) => (
-            <span
-              key={label}
-              className="wh-axis-tick"
-              style={{
-                left:
-                  seasonLabels.length <= 1
-                    ? '50%'
-                    : `${(i / (seasonLabels.length - 1)) * 100}%`,
-              }}
-            >
-              {label}
-            </span>
-          ))}
+          {seasonLabels.map((label, i) => {
+            const xPct =
+              seasonLabels.length <= 1
+                ? 50
+                : (i / (seasonLabels.length - 1)) * (1 - (2 * PAD_X) / VB_W) * 100 +
+                  (PAD_X / VB_W) * 100;
+            return (
+              <span
+                key={label}
+                className="wh-axis-tick"
+                style={{ left: `${xPct}%` }}
+              >
+                {label}
+              </span>
+            );
+          })}
         </div>
         <div className="wh-axis-spacer-right" />
       </div>

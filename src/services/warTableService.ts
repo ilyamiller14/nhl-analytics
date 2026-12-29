@@ -214,6 +214,11 @@ export interface LeagueContext {
   // When present, WAR uses (onIce − offIce) instead of (onIce − league
   // median), which cancels team quality bias.
   teamTotals?: Record<string, { xGF: number; xGA: number; onIceTOI: number }>;
+  /** Skater-summed per-team on-ice totals (Σ skater.onIceXGF, Σ skater.onIceXGA,
+   *  Σ skater.onIceTOIAllSec). Guaranteed to be on the exact same 1-skater-shift
+   *  unit basis as each player's own row — unlike raw `teamTotals` where xGF/xGA
+   *  are counted 1× per team shot while onIceTOI sums all 5 skaters' shifts. */
+  teamOnIceTotals?: Record<string, { xGF: number; xGA: number; onIceTOI: number }>;
   /** League-wide expected-goals per shot. Derived client-side at load
    *  time from Σ(ixG) / Σ(iShotsFenwick) across all skaters in the
    *  war-skaters table. Used by warService.ts to credit primary assists
@@ -358,6 +363,7 @@ export interface DeploymentBaselineCell {
 }
 
 export interface WARTables {
+  season?: string;
   skaters: Record<number, WARSkaterRow>;
   goalies: Record<number, WARGoalieRow>;
   context: LeagueContext;
@@ -370,10 +376,11 @@ const BASE = (() => {
   return base;
 })();
 
-const CACHE_KEY = 'war_tables_v6_7b';
+const CACHE_KEY_PREFIX = 'war_tables_v6_10_';
 
+const loadedBySeason = new Map<string, WARTables>();
+const loadPromiseBySeason = new Map<string, Promise<WARTables | null>>();
 let loaded: WARTables | null = null;
-let loadPromise: Promise<WARTables | null> | null = null;
 
 async function fetchJson<T>(url: string): Promise<T | null> {
   const res = await fetch(url);
@@ -384,25 +391,41 @@ async function fetchJson<T>(url: string): Promise<T | null> {
   return (await res.json()) as T;
 }
 
-export async function loadWARTables(): Promise<WARTables | null> {
-  if (loaded) return loaded;
-  if (loadPromise) return loadPromise;
+export async function loadWARTables(season: string = '20252026'): Promise<WARTables | null> {
+  const mem = loadedBySeason.get(season);
+  if (mem) return mem;
+  const inflight = loadPromiseBySeason.get(season);
+  if (inflight) return inflight;
 
-  loadPromise = (async () => {
-    const cached = CacheManager.get<WARTables>(CACHE_KEY);
-    if (cached?.skaters && cached?.context) {
-      loaded = cached;
+  const cacheKey = `${CACHE_KEY_PREFIX}${season}`;
+  const promise = (async () => {
+    const cached = CacheManager.get<WARTables>(cacheKey);
+    if (
+      cached?.skaters &&
+      Object.keys(cached.skaters).length > 0 &&
+      cached?.context &&
+      (cached.context.skaters?.F?.count ?? 0) > 0
+    ) {
+      loadedBySeason.set(season, cached);
+      if (season === '20252026' || !loaded) loaded = cached;
       return cached;
     }
 
+    const qs = `?season=${encodeURIComponent(season)}`;
     const [skPayload, goPayload, ctx] = await Promise.all([
-      fetchJson<{ players: Record<number, WARSkaterRow> }>(`${BASE}/cached/war-skaters`),
-      fetchJson<{ players: Record<number, WARGoalieRow> }>(`${BASE}/cached/war-goalies`),
-      fetchJson<LeagueContext>(`${BASE}/cached/league-context`),
+      fetchJson<{ players: Record<number, WARSkaterRow> }>(`${BASE}/cached/war-skaters${qs}`),
+      fetchJson<{ players: Record<number, WARGoalieRow> }>(`${BASE}/cached/war-goalies${qs}`),
+      fetchJson<LeagueContext>(`${BASE}/cached/league-context${qs}`),
     ]);
 
-    if (!skPayload || !goPayload || !ctx) {
-      console.warn('WAR tables unavailable');
+    if (
+      !skPayload?.players ||
+      !goPayload?.players ||
+      !ctx ||
+      Object.keys(skPayload.players).length === 0 ||
+      (ctx.skaters?.F?.count ?? 0) === 0
+    ) {
+      console.warn(`WAR tables unavailable or empty for ${season}`);
       return null;
     }
 
@@ -442,6 +465,20 @@ export async function loadWARTables(): Promise<WARTables | null> {
       ? (totA2G_5v5 - totA2IxG_5v5) / totA2G_5v5
       : 0;
 
+    // Build skater-summed team on-ice totals so off-ice rates compare
+    // matching unit bases (raw ctx.teamTotals increments xGF/xGA 1× per team
+    // shot while summing onIceTOI across all ~5 skaters on ice).
+    const teamOnIceTotals: Record<string, { xGF: number; xGA: number; onIceTOI: number }> = {};
+    for (const s of Object.values(skPayload.players)) {
+      if (!s.onIceTOIAllSec || s.onIceTOIAllSec <= 0) continue;
+      const teamAbbrev = s.teamAbbrevs?.split(',')?.[0]?.trim();
+      if (!teamAbbrev) continue;
+      const bucket = teamOnIceTotals[teamAbbrev] || (teamOnIceTotals[teamAbbrev] = { xGF: 0, xGA: 0, onIceTOI: 0 });
+      bucket.xGF += s.onIceXGF || 0;
+      bucket.xGA += s.onIceXGA || 0;
+      bucket.onIceTOI += s.onIceTOIAllSec;
+    }
+
     // Derive the optimal blend weight between team-relative and league-
     // median baselines for the fallback EV offense/defense path. Under
     // an unbiased-combiner assumption, the minimum-MSE weight on
@@ -452,7 +489,6 @@ export async function loadWARTables(): Promise<WARTables | null> {
     let sumTR = 0, sumLM = 0;
     const trDeltas: number[] = [];
     const lmDeltas: number[] = [];
-    const teamTotals = ctx.teamTotals || {};
     const medianOnIceXGF60F = ctx.skaters.F?.medianOnIceXGF60;
     const medianOnIceXGF60D = ctx.skaters.D?.medianOnIceXGF60;
     for (const s of Object.values(skPayload.players)) {
@@ -461,7 +497,7 @@ export async function loadWARTables(): Promise<WARTables | null> {
       const hours = s.onIceTOIAllSec / 3600;
       const playerXGF60 = s.onIceXGF / hours;
       const teamAbbrev = s.teamAbbrevs?.split(',')?.[0]?.trim();
-      const tot = teamTotals[teamAbbrev || ''];
+      const tot = teamOnIceTotals[teamAbbrev || ''];
       let tr: number | null = null;
       if (tot && tot.onIceTOI > s.onIceTOIAllSec) {
         const offIceHours = (tot.onIceTOI - s.onIceTOIAllSec) / 3600;
@@ -864,7 +900,40 @@ export async function loadWARTables(): Promise<WARTables | null> {
         ? calibratedGsaxPerGame[Math.floor(calibratedGsaxPerGame.length * 0.25)]
         : 0;
 
+    // Recompute goalie WAR/82 quantiles on the exact same calibrated +
+    // replacement-anchored + shot-shrunk scale used by computeGoalieWAR().
+    // Previously `ctx.goalies.warPer82Quantiles` remained on the worker's
+    // uncalibrated raw GSAx scale ([-17.6, -1.9]), stamping every goalie
+    // with positive WAR/82 as "100th percentile · hall-of-fame".
+    const K_SHOTS_SHRINKAGE = 500;
+    const mgwGoalie = Math.max(0.001, ctx.marginalGoalsPerWin || 6.25);
+    const calibratedGoalieWarPer82: number[] = [];
+    for (const g of Object.values(goPayload.players)) {
+      if (g.gamesPlayed < 15) continue;
+      const cGSAx = g.xGFaced * xgCalibration - g.goalsAllowed;
+      const gWar = (cGSAx - calibratedReplacementGSAxPerGame * g.gamesPlayed) / mgwGoalie;
+      const rawPer82 = (gWar / g.gamesPlayed) * 82;
+      const shrink = g.shotsFaced > 0 ? g.shotsFaced / (g.shotsFaced + K_SHOTS_SHRINKAGE) : 0;
+      calibratedGoalieWarPer82.push(rawPer82 * shrink);
+    }
+    calibratedGoalieWarPer82.sort((a, b) => a - b);
+    const goalieQuantilePts = [5, 10, 25, 50, 75, 90, 95, 99];
+    const calibratedGoalieWarPer82Quantiles =
+      calibratedGoalieWarPer82.length >= 5
+        ? goalieQuantilePts.map(p => ({
+            p,
+            value:
+              calibratedGoalieWarPer82[
+                Math.min(
+                  calibratedGoalieWarPer82.length - 1,
+                  Math.floor((p / 100) * (calibratedGoalieWarPer82.length - 1)),
+                )
+              ],
+          }))
+        : ctx.goalies.warPer82Quantiles;
+
     let tables: WARTables = {
+      season: (skPayload as any).season || season,
       skaters: skPayload.players,
       goalies: goPayload.players,
       context: {
@@ -874,6 +943,7 @@ export async function loadWARTables(): Promise<WARTables | null> {
           xgCalibration,
           medianGSAxPerGame: calibratedMedianGSAxPerGame,
           replacementGSAxPerGame: calibratedReplacementGSAxPerGame,
+          warPer82Quantiles: calibratedGoalieWarPer82Quantiles,
         },
         leagueIxGPerShot,
         skaterXgCalibration,
@@ -882,6 +952,7 @@ export async function loadWARTables(): Promise<WARTables | null> {
         leagueMeanA2AssistedResidualPerA2,
         finishingShrinkageK,
         baselineBlendTeamWeight,
+        teamOnIceTotals,
         finishingShrinkage,
         playmakingAttribution,
         secondaryPlaymakingAttribution,
@@ -909,7 +980,9 @@ export async function loadWARTables(): Promise<WARTables | null> {
         import('./rapmService'),
         import('./warService'),
       ]);
-      const rapm = await loadRAPM();
+      // Load the matching season's RAPM artifact so PP/PK and 5v5 RAPM
+      // stay strictly aligned with the season's WAR tables.
+      const rapm = await loadRAPM(season);
       if (rapm) {
         const adjustedContext = recomputeQuantilesWithRAPM(
           tables,
@@ -930,12 +1003,23 @@ export async function loadWARTables(): Promise<WARTables | null> {
       // Swallow — fall back to artifact baseline if RAPM load fails.
     }
 
-    CacheManager.set(CACHE_KEY, tables, CACHE_DURATION.ONE_DAY);
-    loaded = tables;
+    CacheManager.set(cacheKey, tables, CACHE_DURATION.ONE_DAY);
+    loadedBySeason.set(season, tables);
+    if (season === '20252026' || !loaded) loaded = tables;
     return tables;
-  })();
+  })().then(
+    (res) => {
+      if (!res) loadPromiseBySeason.delete(season);
+      return res;
+    },
+    (err) => {
+      loadPromiseBySeason.delete(season);
+      throw err;
+    },
+  );
 
-  return loadPromise;
+  loadPromiseBySeason.set(season, promise);
+  return promise;
 }
 
 export function getWARTablesSync(): WARTables | null { return loaded; }

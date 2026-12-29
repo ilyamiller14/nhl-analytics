@@ -107,8 +107,11 @@ function PlayerProfile() {
   // (the live HTML/SVG card itself doesn't expose this menu).
   const [generatedImageUrl, setGeneratedImageUrl] = useState<string | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const shareGenIdRef = useRef(0);
   const [warTables, setWarTables] = useState<WARTables | null>(null);
+  const [warTables2026, setWarTables2026] = useState<WARTables | null>(null);
   const [rapm, setRapm] = useState<RAPMArtifact | null>(null);
+  const [rapm2026, setRapm2026] = useState<RAPMArtifact | null>(null);
   // Context with quantile tables rebuilt from the post-RAPM WAR
   // distribution. Without this the percentile shown in the breakdown
   // is compared against PRE-RAPM quantiles (biased — every mid-tier
@@ -133,14 +136,16 @@ function PlayerProfile() {
   // Stats tab silently falls back to the old xG-trend/shot-map layout
   // because warTables is still null.
   useEffect(() => {
-    if (!warTables) loadWARTables().then(setWarTables);
-  }, [warTables]);
+    if (!warTables) loadWARTables('20252026').then(setWarTables);
+    if (!warTables2026) loadWARTables('20262027').then(setWarTables2026);
+  }, [warTables, warTables2026]);
 
   // Load RAPM coefficients once on mount — cached in the service and
   // consumed by the RAPM Impact card. The component renders an empty
   // state while this is pending or if the artifact is unavailable.
   useEffect(() => {
-    loadRAPM().then(setRapm);
+    loadRAPM('20252026').then(setRapm);
+    loadRAPM('20262027').then(setRapm2026);
   }, []);
   const cardRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
@@ -177,59 +182,44 @@ function PlayerProfile() {
   // (warTables, rapm coefficients). When viewing a player whose
   // featuredStats season is not the current season (retired player,
   // injured roster lock with no current games, archived view) we MUST
-  // NOT compute current-season WAR against a non-current displayed
-  // dataset — the card would show 24-25 stats with 25-26 WAR.
-  // `seasonMatchesCurrent` gates every WAR-derived UI element below.
-  const seasonMatchesCurrent = useMemo(() => {
-    const playerSeason = player?.featuredStats?.season;
-    if (!playerSeason) return false;
-    return String(playerSeason) === getCurrentSeason();
-  }, [player?.featuredStats?.season]);
+  // Share Card season choice: 'current' (live 2026-27 stats) or '20252026' (qualified full season)
+  const [cardSeasonChoice, setCardSeasonChoice] = useState<'current' | '20252026'>('current');
 
-  // Computed WAR result for the current player — used by both the deep-
-  // tab breakdown and the shareable card's right column.
-  const shareWarResult = useMemo(() => {
+  // 2025-26 season totals from regular season career history
+  const seasonTotals2025 = useMemo(() => {
+    return player?.seasonTotals?.find(
+      (s) => s.season === 20252026 && s.gameTypeId === 2
+    );
+  }, [player?.seasonTotals]);
+
+  // Computed WAR result for 2025-26 (the model season in warTables)
+  const warResult2025 = useMemo(() => {
     if (!warTables || !player) return undefined;
-    if (!seasonMatchesCurrent) return undefined;
     const row = warTables.skaters[player.playerId];
     if (!row) return undefined;
     const ctx = rapmAdjustedContext ?? warTables.context;
     return computeSkaterWAR(row, ctx, rapm);
-  }, [warTables, player, rapm, rapmAdjustedContext, seasonMatchesCurrent]);
+  }, [warTables, player, rapm, rapmAdjustedContext]);
 
-  // Goalie WAR result — analogous to shareWarResult but uses the
-  // war-goalies artifact + computeGoalieWAR. Gated on isGoalie below
-  // so we don't waste a computeGoalieWAR call for every skater.
-  // RAPM is skater-only (5v5 ridge over shift-level shooter/defender
-  // dummies); goalies aren't in the RAPM artifact, so no rapm/context
-  // adjustment is needed here — the worker-baked goalie quantiles in
-  // warTables.context.goalies are already the right baseline.
-  // League rank within position cohort. Approximated from the
-  // result.percentile (which is computed against the position-cohort
-  // garPer82Quantiles) and the cohort size from warTables.context.
-  // Accurate to ±1 across the elite/middle tiers where the message
-  // matters; we hide the chip when the cohort is too small to make
-  // a "rank N of X" claim trustworthy.
-  const warLeagueRank = useMemo(() => {
-    if (!shareWarResult || !warTables) return undefined;
-    if (!shareWarResult.dataComplete) return undefined;
-    const positionKey: 'F' | 'D' = shareWarResult.position === 'D' ? 'D' : 'F';
-    const positionStats = warTables.context.skaters[positionKey];
-    if (!positionStats || !positionStats.count || positionStats.count < 50) return undefined;
-    const cohortSize = positionStats.count;
-    const pctile = Math.max(0, Math.min(100, shareWarResult.percentile));
-    const rank = Math.max(1, Math.round((100 - pctile) / 100 * cohortSize));
-    return { rank, of: cohortSize, percentile: pctile, position: positionKey };
-  }, [shareWarResult, warTables]);
-
-  const shareGoalieWarResult = useMemo(() => {
-    if (!warTables || !player) return undefined;
-    if (player.position !== 'G') return undefined;
-    if (!seasonMatchesCurrent) return undefined;
+  const goalieWarResult2025 = useMemo(() => {
+    if (!warTables || !player || player.position !== 'G') return undefined;
     const row = warTables.goalies[player.playerId];
     if (!row) return undefined;
     return computeGoalieWAR(row, warTables.context);
-  }, [warTables, player, seasonMatchesCurrent]);
+  }, [warTables, player]);
+
+  const warLeagueRank2025 = useMemo(() => {
+    if (!warResult2025 || !warTables || !warResult2025.dataComplete) return undefined;
+    const positionKey: 'F' | 'D' = warResult2025.position === 'D' ? 'D' : 'F';
+    const positionStats = warTables.context.skaters[positionKey];
+    if (!positionStats || !positionStats.count || positionStats.count < 50) return undefined;
+    const cohortSize = positionStats.count;
+    const pctile = Math.max(0, Math.min(100, warResult2025.percentile));
+    const rank = Math.max(1, Math.round((100 - pctile) / 100 * cohortSize));
+    return { rank, of: cohortSize, percentile: pctile, position: positionKey };
+  }, [warResult2025, warTables]);
+
+
 
   // Reset active tab when player changes — but respect ?tab=card so
   // the share-card "Search Another Player" widget can land directly on
@@ -252,6 +242,7 @@ function PlayerProfile() {
   // clicking the share button.
   const handleShare = useCallback(async (silent: boolean = false) => {
     if (!cardRef.current) return;
+    const myGenId = ++shareGenIdRef.current;
 
     if (!silent) setIsSharing(true);
 
@@ -515,6 +506,10 @@ function PlayerProfile() {
       // context menu (the live HTML/SVG card preview doesn't surface
       // that menu since browsers only expose it for actual image
       // elements).
+      // Only commit the PNG overlay if no newer capture or season/player
+      // switch invalidated this in-flight render (prevents a stale 2026-27
+      // snapshot from overwriting the 2025-26 card right after toggling).
+      if (shareGenIdRef.current !== myGenId) return;
       setGeneratedImageUrl(dataUrl);
       setCopyState('idle');
 
@@ -547,15 +542,16 @@ function PlayerProfile() {
   // successful capture. Lets the auto-overlay effect re-fire when shots
   // arrive after the initial snapshot so the on-page card always
   // reflects the latest data (heatmap appears once shots load).
-  const lastCapturedShotCountRef = useRef<number | null>(null);
+
 
   // Reset the cached share image whenever the player changes — otherwise
   // navigating from one player's card view to another's would briefly
   // render the previous player's PNG over the new live preview.
   useEffect(() => {
+    shareGenIdRef.current += 1;
     setGeneratedImageUrl(null);
     setCopyState('idle');
-    lastCapturedShotCountRef.current = null;
+    lastCapturedKeyRef.current = null;
   }, [playerId]);
 
   // Fetch real shot data from NHL API - must be called before any conditional returns
@@ -617,28 +613,60 @@ function PlayerProfile() {
     return [];
   }, [advancedAnalytics?.rollingMetrics]);
 
+  // Real 2026-27 WAR computed from the full 625-game 2026-27 worker tables
+  // + season-matched 2026-27 RAPM (PP/PK + 5v5 EV offense/defense).
+  const rapmAdjustedContext2026 = useMemo(() => {
+    if (!warTables2026 || !rapm2026) return warTables2026?.context ?? null;
+    return recomputeQuantilesWithRAPM(warTables2026, rapm2026, (row, ctx, r) => {
+      const res = computeSkaterWAR(row, ctx, r);
+      return {
+        WAR_per_82: res.WAR_per_82,
+        position: res.position,
+        components: { rawGAR: res.components.rawGAR },
+        gamesPlayed: res.gamesPlayed,
+      };
+    });
+  }, [warTables2026, rapm2026]);
+
+  const currentSeasonWarResult = useMemo(() => {
+    if (!warTables2026 || !player || player.position === 'G') return undefined;
+    const row = warTables2026.skaters[player.playerId];
+    if (!row || row.gamesPlayed === 0) return undefined;
+    const ctx = rapmAdjustedContext2026 ?? warTables2026.context;
+    return computeSkaterWAR(row, ctx, rapm2026);
+  }, [warTables2026, player, rapm2026, rapmAdjustedContext2026]);
+
+  const currentSeasonGoalieWarResult = useMemo(() => {
+    if (!warTables2026 || !player || player.position !== 'G') return undefined;
+    const row = warTables2026.goalies[player.playerId];
+    if (!row || row.gamesPlayed === 0) return undefined;
+    return computeGoalieWAR(row, warTables2026.context);
+  }, [warTables2026, player]);
+
+
   // Auto-generate the share PNG once the card tab is open + data is
   // ready, so mobile users can long-press the on-screen card to get the
   // native "Copy Image / Save Image" sheet without first clicking the
   // share button. Re-fires when the shot count crosses 0 → N so the
   // overlay updates after the heatmap mounts (otherwise the overlay
   // would be locked to the no-shots snapshot from the first run).
+  const lastCapturedKeyRef = useRef<string | null>(null);
   const currentShotCount = advancedAnalytics?.playerShots?.length ?? 0;
   useEffect(() => {
     if (!isCard) return;
     if (!player) return;
     if (isSharing) return;
-    if (lastCapturedShotCountRef.current === currentShotCount) return;
+    const captureKey = `${player.playerId}:${cardSeasonChoice}:${currentShotCount}`;
+    if (lastCapturedKeyRef.current === captureKey) return;
     // First snapshot waits longer so async charts have time to mount;
-    // subsequent (shots-arrived) snapshots fire faster since the layout
-    // is already settled.
-    const settle = currentShotCount > 0 ? 700 : 4000;
+    // subsequent (shots-arrived / season-toggle) snapshots fire faster.
+    const settle = lastCapturedKeyRef.current == null ? (currentShotCount > 0 ? 700 : 4000) : 350;
     const t = setTimeout(() => {
-      lastCapturedShotCountRef.current = currentShotCount;
+      lastCapturedKeyRef.current = captureKey;
       handleShare(true).catch(() => { /* silent — user can still click */ });
     }, settle);
     return () => clearTimeout(t);
-  }, [isCard, player, currentShotCount, isSharing, handleShare]);
+  }, [isCard, player, cardSeasonChoice, currentShotCount, isSharing, handleShare]);
 
   // Fetch EDGE tracking data
   const {
@@ -685,32 +713,27 @@ function PlayerProfile() {
     retry: 1,
   });
 
-  // Fetch surplus value data for the card (skaters only, 5+ GP).
-  // Surplus now keys off WAR_per_82 (from shareWarResult) rather than
-  // P/GP — captures defense, faceoffs, special teams, and penalty
-  // differential, not just offense. `computePlayerSurplus` returns
-  // null until the WAR tables are loaded and the player has enough
-  // games to produce a stable WAR/82 figure.
+  // Fetch surplus value data for the 2025-26 qualified model (skaters only, 5+ GP).
   const { data: surplusData } = useQuery({
     queryKey: [
       'player-surplus',
       player?.playerId,
-      shareWarResult?.WAR_market_per_82,
-      player?.featuredStats?.regularSeason?.subSeason?.gamesPlayed,
+      warResult2025?.WAR_market_per_82,
+      seasonTotals2025?.gamesPlayed,
     ],
     queryFn: async () => {
-      if (!player || !shareWarResult) return null;
-      const stats = player.featuredStats?.regularSeason?.subSeason;
-      if (!stats || stats.gamesPlayed < 5) return null;
+      if (!player || !warResult2025) return null;
+      const gp = seasonTotals2025?.gamesPlayed ?? 0;
+      if (gp < 5) return null;
       return computePlayerSurplus(
         player.playerId,
         `${player.firstName.default} ${player.lastName.default}`,
-        shareWarResult.WAR_market_per_82,
+        warResult2025.WAR_market_per_82,
         player.position,
-        stats.gamesPlayed,
+        gp,
       );
     },
-    enabled: !!player && player.position !== 'G' && !!shareWarResult,
+    enabled: !!player && player.position !== 'G' && !!warResult2025,
     staleTime: ANALYTICS_CACHE.LEAGUE_STATS,
     retry: 1,
   });
@@ -1336,15 +1359,6 @@ function PlayerProfile() {
                 </p>
 
                 {!isGoalie && (() => {
-                  if (!seasonMatchesCurrent) {
-                    return (
-                      <div className="deep-panel">
-                        <div className="empty-state">
-                          <p>WAR breakdown is only available for the current season ({formatSeasonId(parseInt(getCurrentSeason(), 10))}). The 3-Year WAR History strip below shows this player&apos;s historical totals.</p>
-                        </div>
-                      </div>
-                    );
-                  }
                   if (!warTables) {
                     return (
                       <div className="deep-panel">
@@ -1360,17 +1374,21 @@ function PlayerProfile() {
                     return (
                       <div className="deep-panel">
                         <div className="empty-state">
-                          <p>No WAR data for this player yet — likely hasn&apos;t played the 5-game minimum for league inclusion.</p>
+                          <p>No qualified WAR data for this player in the 2025–26 model. Live 2026–27 WAR will activate as the new season stabilizes.</p>
                         </div>
                       </div>
                     );
                   }
                   return (
                     <div className="deep-panel">
+                      <div className="war-model-notice">
+                        <span className="war-model-pill">2025–26 Model</span>
+                        <span>Full regular season isolate-impact evaluation ({row.gamesPlayed} GP). Live 2026–27 WAR unlocks after 35 GP stabilization.</span>
+                      </div>
                       <WARBreakdown
-                        title="Wins Above Replacement"
+                        title="Wins Above Replacement (2025–26)"
                         playerName={`${player.firstName.default} ${player.lastName.default}`}
-                        result={computeSkaterWAR(row, rapmAdjustedContext ?? warTables.context, rapm)}
+                        result={warResult2025 || computeSkaterWAR(row, rapmAdjustedContext ?? warTables.context, rapm)}
                       />
                     </div>
                   );
@@ -1386,15 +1404,19 @@ function PlayerProfile() {
                         : (player.position === 'D' ? 'D' : 'F')
                     }
                     currentSeasonResult={
-                      isGoalie ? shareGoalieWarResult : shareWarResult
+                      isGoalie ? goalieWarResult2025 : warResult2025
                     }
                     title="3-Year WAR History"
                   />
                 </div>
 
                 {/* Regularized Adjusted Plus-Minus (RAPM) */}
-                {seasonMatchesCurrent && !isGoalie && (
+                {!isGoalie && rapm && (
                   <div className="deep-panel">
+                    <div className="war-model-notice">
+                      <span className="war-model-pill">2025–26 RAPM</span>
+                      <span>Ridge regression controlling for line-mate & competition quality (5v5 shifts).</span>
+                    </div>
                     <RAPMImpactCard
                       playerId={player.playerId}
                       playerName={`${player.firstName.default} ${player.lastName.default}`}
@@ -1685,183 +1707,254 @@ function PlayerProfile() {
               <p style={{ color: '#6b7280' }}>No current season stats available for the share card.</p>
             </section>
           )}
-          {isCard && currentSeasonStats && (
-            <section className="stats-section">
-              <div className="card-section">
-                <h2 className="section-title">Shareable Analytics Card</h2>
-                <p className="section-description">
-                  A compact summary of key stats and advanced analytics, designed for sharing on social media.
-                </p>
+          {isCard && currentSeasonStats && (() => {
+            const is2025Selected = cardSeasonChoice === '20252026' && !!seasonTotals2025;
+            const activeCardStats = is2025Selected ? {
+              season: '2025-26',
+              gamesPlayed: seasonTotals2025.gamesPlayed,
+              goals: seasonTotals2025.goals,
+              assists: seasonTotals2025.assists,
+              points: seasonTotals2025.points,
+              plusMinus: seasonTotals2025.plusMinus || 0,
+              avgToi: seasonTotals2025.avgToi || '0:00',
+              shots: seasonTotals2025.shots || 0,
+              powerPlayGoals: seasonTotals2025.powerPlayGoals || 0,
+              gameWinningGoals: seasonTotals2025.gameWinningGoals || 0,
+              ppg: seasonTotals2025.gamesPlayed > 0 ? seasonTotals2025.points / seasonTotals2025.gamesPlayed : 0,
+              gpg: seasonTotals2025.gamesPlayed > 0 ? seasonTotals2025.goals / seasonTotals2025.gamesPlayed : 0,
+              skaterWarResult: warResult2025,
+              goalieWarResult: goalieWarResult2025,
+              warLeagueRank: isGoalie ? undefined : warLeagueRank2025,
+              surplus: surplusData?.surplus,
+              surplusPercentile: surplusData?.surplusPercentile,
+              openMarketValue: surplusData?.openMarketValue,
+              earnedSurplus: surplusData?.earnedSurplus,
+              teamSurplus: surplusData?.teamSurplus,
+              isELC: surplusData?.isELC,
+              isRFA: surplusData?.isRFA,
+              modelRmseDollars: surplusData?.modelRmseDollars,
+              capHit: contractData?.contract.capHit ?? surplusData?.capHit,
+            } : {
+              season: formatSeasonId(player.featuredStats?.season || 0),
+              gamesPlayed: currentSeasonStats.gamesPlayed,
+              goals: currentSeasonStats.goals,
+              assists: currentSeasonStats.assists,
+              points: currentSeasonStats.points,
+              plusMinus: currentSeasonStats.plusMinus || 0,
+              avgToi: avgToi || '0:00',
+              shots: currentSeasonStats.shots || 0,
+              powerPlayGoals: currentSeasonStats.powerPlayGoals,
+              gameWinningGoals: currentSeasonStats.gameWinningGoals,
+              ppg: ppg,
+              gpg: currentSeasonStats.gamesPlayed > 0 ? currentSeasonStats.goals / currentSeasonStats.gamesPlayed : 0,
+              skaterWarResult: currentSeasonWarResult, // Early-season horizontal subcategory bars from live play-by-play
+              goalieWarResult: currentSeasonGoalieWarResult,
+              warLeagueRank: undefined,
+              surplus: undefined,
+              surplusPercentile: undefined,
+              openMarketValue: undefined,
+              earnedSurplus: undefined,
+              teamSurplus: undefined,
+              isELC: undefined,
+              isRFA: undefined,
+              modelRmseDollars: undefined,
+              capHit: contractData?.contract.capHit,
+            };
 
-                {/* Player Search */}
-                <div className="card-search-section">
-                  <h3 className="subsection-title">Search Another Player</h3>
-                  <PlayerSearch
-                    placeholder="Search for a player..."
-                    onPlayerSelect={(selectedPlayer) => {
-                      // ?tab=card so the new player profile mounts on
-                      // the card tab — setActiveTab here would just
-                      // mutate the OLD (about-to-unmount) component.
-                      navigate(`/player/${selectedPlayer.playerId}?tab=card`);
-                    }}
-                  />
-                </div>
+            return (
+              <section className="stats-section">
+                <div className="card-section">
+                  <h2 className="section-title">Shareable Analytics Card</h2>
+                  <p className="section-description">
+                    A compact summary of key stats and advanced analytics, designed for sharing on social media.
+                  </p>
 
-                <div className="card-preview" ref={previewRef}>
-                  {/* Once the share PNG has been generated (auto on tab
-                      open, or after the share button), overlay it on top
-                      of the live preview. Visually identical, but it's an
-                      <img> element — so iOS / Android long-press surfaces
-                      the native "Copy Image / Save Image" menu (the live
-                      HTML/SVG preview does not). */}
-                  {generatedImageUrl && (
-                    <img
-                      className="card-preview-overlay"
-                      src={generatedImageUrl}
-                      alt={`${player.firstName.default} ${player.lastName.default} share card — long-press to save or copy`}
-                      draggable={false}
-                    />
-                  )}
-                  <div ref={cardRef}>
-                  {isGoalie ? (
-                    // Goalie share card. The skater card was silently
-                    // broken for goalies (P/GP=0, surplus null,
-                    // skater-shaped xG-trend fallback). The goalie
-                    // card is sibling-shaped: shares chrome class
-                    // names so PlayerProfile.tsx's handleShare clone
-                    // pipeline works unmodified, but the data sources
-                    // are goalie-specific (computeGoalieWAR,
-                    // goalieAnalytics, useGoalieShotsAgainst).
-                    (() => {
-                      const goalieRow = goalieAnalyticsBundle?.goalies.find(
-                        g => g.playerId === player.playerId
-                      ) ?? null;
-                      return (
-                        <GoalieAnalyticsCard
-                          playerId={player.playerId}
-                          playerName={`${player.firstName.default} ${player.lastName.default}`}
-                          playerNumber={player.sweaterNumber}
-                          position={formatPosition(player.position)}
-                          teamName={player.fullTeamName?.default || player.currentTeamAbbrev || ''}
-                          teamAbbrev={player.currentTeamAbbrev || ''}
-                          teamLogo={player.teamLogo}
-                          headshot={player.headshot}
-                          season={formatSeasonId(player.featuredStats?.season || 0)}
-                          gamesPlayed={currentSeasonStats.gamesPlayed}
-                          goalieAnalytics={goalieRow}
-                          goalieWarResult={shareGoalieWarResult}
-                          shotsFaced={goalieShots?.shots.map(s => ({
-                            x: s.x,
-                            y: s.y,
-                            result: s.type,
-                            xGoal: s.xGoal,
-                          }))}
-                          capHit={contractData?.contract.capHit}
-                        />
-                      );
-                    })()
-                  ) : (
-                  <PlayerAnalyticsCard
-                    playerId={player.playerId}
-                    playerName={`${player.firstName.default} ${player.lastName.default}`}
-                    playerNumber={player.sweaterNumber}
-                    position={formatPosition(player.position)}
-                    teamName={player.fullTeamName?.default || player.currentTeamAbbrev || ''}
-                    teamAbbrev={player.currentTeamAbbrev || ''}
-                    teamLogo={player.teamLogo}
-                    headshot={player.headshot}
-                    season={formatSeasonId(player.featuredStats?.season || 0)}
-                    gamesPlayed={currentSeasonStats.gamesPlayed}
-                    goals={currentSeasonStats.goals}
-                    assists={currentSeasonStats.assists}
-                    points={currentSeasonStats.points}
-                    plusMinus={currentSeasonStats.plusMinus || 0}
-                    analytics={advancedAnalytics || undefined}
-                    rollingMetrics={rollingData}
-                    pointsPerGame={ppg}
-                    goalsPerGame={currentSeasonStats.gamesPlayed > 0 ? currentSeasonStats.goals / currentSeasonStats.gamesPlayed : 0}
-                    avgToi={avgToi}
-                    shots={currentSeasonStats.shots}
-                    powerPlayGoals={currentSeasonStats.powerPlayGoals}
-                    gameWinningGoals={currentSeasonStats.gameWinningGoals}
-                    skaterAverages={skaterAverages}
-                    edgeSpeed={edgeData?.speed ? {
-                      topSpeed: edgeData.speed.topSpeed,
-                      percentile: (edgeData.speed as any).percentiles?.topSpeed || 0,
-                    } : null}
-                    edgeShotSpeed={edgeData?.shotSpeed ? {
-                      maxShotSpeed: edgeData.shotSpeed.maxShotSpeed,
-                      percentile: (edgeData.shotSpeed as any).percentiles?.maxShotSpeed || 0,
-                    } : null}
-                    edgeDistance={edgeData?.distance ? {
-                      distancePer60: edgeData.distance.distancePerGame,
-                      percentile: (edgeData.distance as any).percentiles?.distancePer60 || 0,
-                    } : null}
-                    capHit={contractData?.contract.capHit ?? surplusData?.capHit}
-                    surplus={surplusData?.surplus}
-                    surplusPercentile={surplusData?.surplusPercentile}
-                    openMarketValue={surplusData?.openMarketValue}
-                    earnedSurplus={surplusData?.earnedSurplus}
-                    teamSurplus={surplusData?.teamSurplus}
-                    isELC={surplusData?.isELC}
-                    isRFA={surplusData?.isRFA}
-                    modelRmseDollars={surplusData?.modelRmseDollars}
-                    warResult={shareWarResult}
-                    warLeagueRank={warLeagueRank}
-                  />
-                  )}
-                  </div>
-                </div>
-                <div className="card-actions">
-                  <div className="card-action-buttons">
-                    <button
-                      className="btn btn-primary share-btn"
-                      onClick={() => handleShare()}
-                      disabled={isSharing}
-                    >
-                      {isSharing ? 'Generating...' : 'Share / Download'}
-                    </button>
-                    {generatedImageUrl && (
+                  {/* Season Switcher for Share Card */}
+                  {seasonTotals2025 && (
+                    <div className="card-season-selector">
+                      <span className="card-season-label">Card Season:</span>
                       <button
-                        className="btn btn-secondary copy-btn"
-                        onClick={async () => {
-                          try {
-                            // Convert dataURL → Blob → ClipboardItem.
-                            // navigator.clipboard.write supports image/png on
-                            // modern desktop browsers + recent iOS / Android
-                            // Chrome. Safari iOS blocks it on some versions
-                            // — we surface the long-press image as a fallback.
-                            const res = await fetch(generatedImageUrl);
-                            const blob = await res.blob();
-                            // @ts-ignore — older lib.dom doesn't include
-                            // ClipboardItem in some toolchains
-                            const item = new ClipboardItem({ [blob.type]: blob });
-                            await navigator.clipboard.write([item]);
-                            setCopyState('copied');
-                            setTimeout(() => setCopyState('idle'), 2000);
-                          } catch (err) {
-                            console.warn('clipboard write failed', err);
-                            setCopyState('error');
-                            setTimeout(() => setCopyState('idle'), 2500);
-                          }
+                        type="button"
+                        className={`season-pill ${!is2025Selected ? 'active' : ''}`}
+                        onClick={() => {
+                          shareGenIdRef.current += 1;
+                          setCardSeasonChoice('current');
+                          setGeneratedImageUrl(null);
                         }}
                       >
-                        {copyState === 'copied'
-                          ? 'Copied ✓'
-                          : copyState === 'error'
-                          ? 'Long-press the card'
-                          : 'Copy image'}
+                        2026–27 · {currentSeasonStats.gamesPlayed} GP
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        className={`season-pill ${is2025Selected ? 'active' : ''}`}
+                        onClick={() => {
+                          shareGenIdRef.current += 1;
+                          setCardSeasonChoice('20252026');
+                          setGeneratedImageUrl(null);
+                        }}
+                      >
+                        2025–26 · {seasonTotals2025.gamesPlayed} GP · WAR
+                      </button>
+                    </div>
+                  )}
+
+                  {!is2025Selected && (
+                    <div className="card-season-note">
+                      {isGoalie ? (
+                        <>Showing live 2026–27 stats ({currentSeasonStats.gamesPlayed} GP). Category breakdown bars (Save Performance GSAx, Workload, Replacement Level) are computed from real play-by-play. Switch to <strong>2025–26</strong> above for stabilized full-season WAR.</>
+                      ) : (
+                        <>Showing live 2026–27 stats ({currentSeasonStats.gamesPlayed} GP). Category breakdown bars (Finishing G−xG, Playmaking, EV Offense, EV Defense, Discipline) are computed from real play-by-play. Switch to <strong>2025–26</strong> above for stabilized full-season WAR & valuation.</>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Player Search */}
+                  <div className="card-search-section">
+                    <h3 className="subsection-title">Search Another Player</h3>
+                    <PlayerSearch
+                      placeholder="Search for a player..."
+                      onPlayerSelect={(selectedPlayer) => {
+                        navigate(`/player/${selectedPlayer.playerId}?tab=card`);
+                      }}
+                    />
                   </div>
-                  <p className="card-tip">
-                    On mobile, long-press the card above to save or copy.
-                    Or click Share / Download for the system share sheet.
-                  </p>
+
+                  <div className="card-preview" ref={previewRef}>
+                    {generatedImageUrl && (
+                      <img
+                        className="card-preview-overlay"
+                        src={generatedImageUrl}
+                        alt={`${player.firstName.default} ${player.lastName.default} share card — long-press to save or copy`}
+                        draggable={false}
+                      />
+                    )}
+                    <div ref={cardRef}>
+                    {isGoalie ? (
+                      (() => {
+                        const goalieRow = goalieAnalyticsBundle?.goalies.find(
+                          g => g.playerId === player.playerId
+                        ) ?? null;
+                        return (
+                          <GoalieAnalyticsCard
+                            playerId={player.playerId}
+                            playerName={`${player.firstName.default} ${player.lastName.default}`}
+                            playerNumber={player.sweaterNumber}
+                            position={formatPosition(player.position)}
+                            teamName={player.fullTeamName?.default || player.currentTeamAbbrev || ''}
+                            teamAbbrev={player.currentTeamAbbrev || ''}
+                            teamLogo={player.teamLogo}
+                            headshot={player.headshot}
+                            season={activeCardStats.season}
+                            gamesPlayed={activeCardStats.gamesPlayed}
+                            goalieAnalytics={is2025Selected ? null : goalieRow}
+                            goalieWarResult={activeCardStats.goalieWarResult}
+                            shotsFaced={is2025Selected ? undefined : goalieShots?.shots.map(s => ({
+                              x: s.x,
+                              y: s.y,
+                              result: s.type,
+                              xGoal: s.xGoal,
+                            }))}
+                            capHit={contractData?.contract.capHit}
+                          />
+                        );
+                      })()
+                    ) : (
+                    <PlayerAnalyticsCard
+                      playerId={player.playerId}
+                      playerName={`${player.firstName.default} ${player.lastName.default}`}
+                      playerNumber={player.sweaterNumber}
+                      position={formatPosition(player.position)}
+                      teamName={player.fullTeamName?.default || player.currentTeamAbbrev || ''}
+                      teamAbbrev={player.currentTeamAbbrev || ''}
+                      teamLogo={player.teamLogo}
+                      headshot={player.headshot}
+                      season={activeCardStats.season}
+                      gamesPlayed={activeCardStats.gamesPlayed}
+                      goals={activeCardStats.goals}
+                      assists={activeCardStats.assists}
+                      points={activeCardStats.points}
+                      plusMinus={activeCardStats.plusMinus}
+                      analytics={is2025Selected ? undefined : (advancedAnalytics || undefined)}
+                      rollingMetrics={is2025Selected ? undefined : rollingData}
+                      pointsPerGame={activeCardStats.ppg}
+                      goalsPerGame={activeCardStats.gpg}
+                      avgToi={activeCardStats.avgToi}
+                      shots={activeCardStats.shots}
+                      powerPlayGoals={activeCardStats.powerPlayGoals}
+                      gameWinningGoals={activeCardStats.gameWinningGoals}
+                      skaterAverages={skaterAverages}
+                      edgeSpeed={edgeData?.speed ? {
+                        topSpeed: edgeData.speed.topSpeed,
+                        percentile: (edgeData.speed as any).percentiles?.topSpeed || 0,
+                      } : null}
+                      edgeShotSpeed={edgeData?.shotSpeed ? {
+                        maxShotSpeed: edgeData.shotSpeed.maxShotSpeed,
+                        percentile: (edgeData.shotSpeed as any).percentiles?.maxShotSpeed || 0,
+                      } : null}
+                      edgeDistance={edgeData?.distance ? {
+                        distancePer60: edgeData.distance.distancePerGame,
+                        percentile: (edgeData.distance as any).percentiles?.distancePer60 || 0,
+                      } : null}
+                      capHit={activeCardStats.capHit}
+                      surplus={activeCardStats.surplus}
+                      surplusPercentile={activeCardStats.surplusPercentile}
+                      openMarketValue={activeCardStats.openMarketValue}
+                      earnedSurplus={activeCardStats.earnedSurplus}
+                      teamSurplus={activeCardStats.teamSurplus}
+                      isELC={activeCardStats.isELC}
+                      isRFA={activeCardStats.isRFA}
+                      modelRmseDollars={activeCardStats.modelRmseDollars}
+                      warResult={activeCardStats.skaterWarResult}
+                      warLeagueRank={activeCardStats.warLeagueRank}
+                    />
+                    )}
+                    </div>
+                  </div>
+                  <div className="card-actions">
+                    <div className="card-action-buttons">
+                      <button
+                        className="btn btn-primary share-btn"
+                        onClick={() => handleShare()}
+                        disabled={isSharing}
+                      >
+                        {isSharing ? 'Generating...' : 'Share / Download'}
+                      </button>
+                      {generatedImageUrl && (
+                        <button
+                          className="btn btn-secondary copy-btn"
+                          onClick={async () => {
+                            try {
+                              const res = await fetch(generatedImageUrl);
+                              const blob = await res.blob();
+                              // @ts-ignore
+                              const item = new ClipboardItem({ [blob.type]: blob });
+                              await navigator.clipboard.write([item]);
+                              setCopyState('copied');
+                              setTimeout(() => setCopyState('idle'), 2000);
+                            } catch (err) {
+                              console.warn('clipboard write failed', err);
+                              setCopyState('error');
+                              setTimeout(() => setCopyState('idle'), 2500);
+                            }
+                          }}
+                        >
+                          {copyState === 'copied'
+                            ? 'Copied ✓'
+                            : copyState === 'error'
+                            ? 'Long-press the card'
+                            : 'Copy image'}
+                        </button>
+                      )}
+                    </div>
+                    <p className="card-tip">
+                      On mobile, long-press the card above to save or copy.
+                      Or click Share / Download for the system share sheet.
+                    </p>
+                  </div>
                 </div>
-              </div>
-            </section>
-          )}
+              </section>
+            );
+          })()}
 
           <div className="profile-actions">
             <button

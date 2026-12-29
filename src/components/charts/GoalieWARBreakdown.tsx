@@ -86,6 +86,11 @@ export default function GoalieWARBreakdown({
   // Segments are already in WIN units (computeGoalieWAR converts them
   // by dividing by marginalGoalsPerWin). The chart axis is "wins"; no
   // further /goalsPerWin conversion needed.
+  // Honest 2-segment decomposition matching computeGoalieWAR's real math:
+  //   savePerformance + replacementAdjust = WAR
+  // (The legacy workloadBonus / shrinkageAdjust fields are exact opposites
+  // +X / -X that always cancel to 0.00; omitting them from the chart
+  // avoids two giant misleading bars that contribute nothing to WAR.)
   const segments: Segment[] = [
     {
       key: 'savePerformance',
@@ -99,35 +104,13 @@ export default function GoalieWARBreakdown({
       sourceLabel: '(xGFaced − goalsAllowed) / marginalGoalsPerWin',
     },
     {
-      key: 'workloadBonus',
-      label: 'Workload bonus',
-      value: c.workloadBonus,
-      desc:
-        'Above-median GSAx-per-game × games played, in win-units. ' +
-        'Rewards goalies who combine elite per-game GSAx with a starter\'s ' +
-        'workload. Negative when a goalie is below the league median rate.',
-      sourceLabel: '(gsaxPerGame − leagueMedianGsaxPerGame) × games / mGW',
-    },
-    {
-      key: 'shrinkageAdjust',
-      label: 'GSAx vs replacement (regressed by shots-faced sample)',
-      value: c.shrinkageAdjust,
-      desc:
-        'Algebraic offset that cancels the workload bonus so the four ' +
-        'components sum to the same WAR a simple (savePerformance + ' +
-        'replacementAdjust) two-term formula produces. Visualizes how ' +
-        'much of the workload bonus is a re-statement of GSAx.',
-      sourceLabel: '−workloadBonus (algebraic identity)',
-    },
-    {
       key: 'replacementAdjust',
-      label: 'vs replacement',
+      label: 'Avg vs replacement',
       value: c.replacementAdjust,
       desc:
-        `Replacement = ${s.replacementGSAxPerGame.toFixed(3)} GSAx/game ` +
-        `(13th-percentile starter-cohort). Subtracting × games anchors ` +
-        `the metric above replacement-level — every working NHL goalie ` +
-        `clears this bar by some margin.`,
+        `Average goalie value above replacement (${s.replacementGSAxPerGame.toFixed(3)} GSAx/game ` +
+        `at the 25th-percentile of GP≥15 goalies). Total WAR = (goalie − avg) + (avg − replacement) = ` +
+        `goalie − replacement, so starters earn more baseline margin than backups.`,
       sourceLabel: '−replacementGSAxPerGame × games / mGW',
       isReplacement: true,
     },
@@ -135,9 +118,8 @@ export default function GoalieWARBreakdown({
 
   const segValuesWin = segments.map(seg => seg.value);
 
-  // 82-GP pace projection — same as the skater chart but on goalie
-  // shots-stabilized WAR. Only shown for partial-season goalies.
-  const SHOW_PROJECTION = result.gamesPlayed > 0 && result.gamesPlayed < 60; // goalies hit ~60 starts cap
+  // 82-GP pace projection — only shown for stabilized sample (15+ GP, up to ~60 starts cap)
+  const SHOW_PROJECTION = result.gamesPlayed >= 15 && result.gamesPlayed < 60;
   const paceMult = result.gamesPlayed > 0 ? 82 / result.gamesPlayed : 0;
   const segValuesProj = segments.map((_, i) =>
     SHOW_PROJECTION ? segValuesWin[i] * paceMult : 0);
@@ -155,17 +137,16 @@ export default function GoalieWARBreakdown({
   // long; without enough left pad they wrap underneath the bar and the
   // numeric values overlap.
   const pad = compact
-    ? { top: 14, right: 36, bottom: 18, left: 250 }
+    ? { top: 24, right: 36, bottom: 18, left: 250 }
     : { top: 24, right: 44, bottom: 34, left: 270 };
   const plotW = width - pad.left - pad.right;
   const zeroX = pad.left + plotW / 2;
   const pxPerWin = plotW / 2 / maxAbs;
 
-  // Bumped row heights — fewer segments than the skater chart, so each
-  // row gets more vertical real estate. compact 56 / 72 fills the
-  // ~600px-tall share-card bottom slot evenly.
-  const rowHeight = compact ? 56 : 50;
-  const rowGap = compact ? 8 : 8;
+  // Fewer segments (2 real terms + Total WAR) — give each row generous
+  // vertical space so the chart reads crisply in compact share cards.
+  const rowHeight = compact ? 74 : 54;
+  const rowGap = compact ? 14 : 10;
   // extraRows must clear: Total WAR bar (rowHeight) + ~16 gap to axis line
   // + ~14 axis tick label height + a few px of safety. Was 38, which let
   // the tick labels render INSIDE the Total WAR bar — visible as the
@@ -195,17 +176,19 @@ export default function GoalieWARBreakdown({
         </div>
         <div className="war-meta">
           <div>
-            <span className="war-label">82-GP WAR pace</span>
-            <span className={`war-pace ${warClass}`}>{result.WAR_per_82.toFixed(2)}</span>
+            <span className="war-label">{result.gamesPlayed >= 15 ? '82-GP WAR pace' : 'Season Sample'}</span>
+            <span className={`war-pace ${result.gamesPlayed >= 15 ? warClass : 'neutral'}`}>
+              {result.gamesPlayed >= 15 ? `${result.WAR_per_82 >= 0 ? '+' : ''}${result.WAR_per_82.toFixed(2)}` : `${result.gamesPlayed} GP`}
+            </span>
           </div>
           <div>
             <span className="war-label">Cumulative WAR</span>
-            <span className="war-pace">{result.WAR.toFixed(2)}</span>
+            <span className="war-pace">{`${result.WAR >= 0 ? '+' : ''}${result.WAR.toFixed(2)}`}</span>
           </div>
           <div>
             <span className="war-label">Percentile (G)</span>
-            <span className={`war-pct ${warClass}`}>
-              {result.percentile.toFixed(0)} · {result.percentileLabel}
+            <span className={`war-pct ${result.gamesPlayed >= 15 ? warClass : 'neutral'}`}>
+              {result.gamesPlayed >= 15 ? `${result.percentile.toFixed(0)} · ${result.percentileLabel}` : 'Small Sample'}
             </span>
           </div>
         </div>
@@ -214,7 +197,6 @@ export default function GoalieWARBreakdown({
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        height="auto"
         preserveAspectRatio="xMidYMid meet"
         className="war-svg"
         role="img"

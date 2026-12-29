@@ -156,14 +156,14 @@ export default function GoalieAnalyticsCard({
                     <span
                       className="surplus-pct"
                       title={
-                        'Goalie surplus is deferred — the surplus model in ' +
-                        'surplusValueService.ts short-circuits on goalies because ' +
-                        'a goalie UFA $/WAR anchor has not yet been fit. The card ' +
-                        'shows cap hit + WAR/82 instead so the workload-vs-cost story ' +
-                        'is still visible.'
+                        goalieWarResult.gamesPlayed >= 15
+                          ? 'Goalie surplus is deferred — the card shows cap hit + WAR/82 instead.'
+                          : `Small sample (${goalieWarResult.gamesPlayed} GP) — showing cumulative WAR rather than full-season pace.`
                       }
                     >
-                      {goalieWarResult.WAR_per_82.toFixed(2)} WAR/82
+                      {goalieWarResult.gamesPlayed >= 15
+                        ? `${goalieWarResult.WAR_per_82 >= 0 ? '+' : ''}${goalieWarResult.WAR_per_82.toFixed(2)} WAR/82`
+                        : `${goalieWarResult.WAR >= 0 ? '+' : ''}${goalieWarResult.WAR.toFixed(2)} WAR (${goalieWarResult.gamesPlayed} GP)`}
                     </span>
                   )}
                 </div>
@@ -206,7 +206,7 @@ export default function GoalieAnalyticsCard({
               value={gsaxStr}
               sub={
                 goalieWarResult
-                  ? `${goalieWarResult.shotsFaced} shots · ${goalieWarResult.WAR.toFixed(2)} WAR`
+                  ? `${goalieWarResult.shotsFaced} shots · ${goalieWarResult.WAR >= 0 ? '+' : ''}${goalieWarResult.WAR.toFixed(2)} WAR`
                   : undefined
               }
             />
@@ -257,36 +257,34 @@ export default function GoalieAnalyticsCard({
           )}
         </div>
 
-        <div className="rate-stats-group">
-          <div className="rate-stats">
-            {goalieAnalytics && (
-              <>
-                <div className="rate-stat">
-                  <span className="rate-value">
-                    {goalieAnalytics.goalsAgainstAverage.toFixed(2)}
-                  </span>
-                  <span className="rate-label">GAA</span>
-                </div>
-                <div className="rate-stat">
-                  <span className="rate-value">
-                    {/* Conventional goalie SV% display: ".912" — three
-                        decimal places, leading dot. Hockey audiences read
-                        this without the leading "0" so it's the most
-                        compact representation that's still unambiguous. */}
-                    .{(goalieAnalytics.savePct * 1000).toFixed(0).padStart(3, '0')}
-                  </span>
-                  <span className="rate-label">SV%</span>
-                </div>
-                <div className="rate-stat">
-                  <span className="rate-value">
-                    {goalieAnalytics.shotsAgainstPer60.toFixed(1)}
-                  </span>
-                  <span className="rate-label">SA/60</span>
-                </div>
-              </>
-            )}
+        {goalieAnalytics && (
+          <div className="rate-stats-group">
+            <div className="rate-stats">
+              <div className="rate-stat">
+                <span className="rate-value">
+                  {goalieAnalytics.goalsAgainstAverage.toFixed(2)}
+                </span>
+                <span className="rate-label">GAA</span>
+              </div>
+              <div className="rate-stat">
+                <span className="rate-value">
+                  {/* Conventional goalie SV% display: ".912" — three
+                      decimal places, leading dot. Hockey audiences read
+                      this without the leading "0" so it's the most
+                      compact representation that's still unambiguous. */}
+                  .{(goalieAnalytics.savePct * 1000).toFixed(0).padStart(3, '0')}
+                </span>
+                <span className="rate-label">SV%</span>
+              </div>
+              <div className="rate-stat">
+                <span className="rate-value">
+                  {goalieAnalytics.shotsAgainstPer60.toFixed(1)}
+                </span>
+                <span className="rate-label">SA/60</span>
+              </div>
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* ============================================================
@@ -302,13 +300,13 @@ export default function GoalieAnalyticsCard({
             {goalieWarResult ? (
               <GoalieWARBreakdown
                 result={goalieWarResult}
-                title="Wins Above Replacement"
+                title={goalieWarResult.gamesPlayed < 15 ? `Category Breakdown (${goalieWarResult.gamesPlayed} GP Sample)` : "Wins Above Replacement"}
                 width={640}
                 compact
               />
             ) : (
               <div className="war-empty" style={{ padding: '2rem', textAlign: 'center' }}>
-                Loading goalie WAR…
+                Goalie WAR unavailable right now.
               </div>
             )}
           </div>
@@ -338,7 +336,7 @@ export default function GoalieAnalyticsCard({
                   fontSize: 12,
                 }}
               >
-                Loading shots faced…
+                {shotsFaced === undefined ? 'Shot map available on live season' : 'Loading shots faced…'}
               </div>
             </div>
           )}

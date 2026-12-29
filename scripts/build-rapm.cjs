@@ -575,6 +575,20 @@ async function fetchTeamGameIdsFromNHL(team, season) {
 
 async function ingestGames() {
   const games = new Map(); // gameId -> game object
+  if (process.env.LOCAL_CACHE_DIR) {
+    const pbpDir = path.join(process.env.LOCAL_CACHE_DIR, 'pbp');
+    if (fs.existsSync(pbpDir)) {
+      for (const f of fs.readdirSync(pbpDir)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const g = JSON.parse(fs.readFileSync(path.join(pbpDir, f), 'utf8'));
+          if (g?.gameId) games.set(g.gameId, g);
+        } catch {}
+      }
+      console.log(`[rapm] Loaded ${games.size} games from LOCAL_CACHE_DIR=${pbpDir}`);
+      return games;
+    }
+  }
   let fetched = 0;
   let failedWorker = 0;
   let recoveredFromNHL = 0;
@@ -1698,6 +1712,7 @@ function buildPositionPrior({
     // hasn't been flipped yet (raw "contribution to opponent xGF/60").
     globalDefSum += betaStandard[i + nPlayers];
     globalCount += 1;
+    if (pos === 'G') continue;
     if (pos === 'D') dAnchorCount += 1;
     else fAnchorCount += 1;
   }
@@ -1895,15 +1910,21 @@ async function fetchPriorSeasonNhlPlayers() {
     return new Set(cached);
   }
   console.log(`[rapm] Fetching prior-season (${PRIOR_SEASON}) NHL skater list for rookie detection...`);
-  const url = `https://api.nhle.com/stats/rest/en/skater/summary?limit=-1&cayenneExp=seasonId=${PRIOR_SEASON}%20and%20gameTypeId=2`;
-  let resp;
+  const data = [];
+  const sort = encodeURIComponent(JSON.stringify([{ property: 'playerId', direction: 'ASC' }]));
+  const cay = encodeURIComponent(`gameTypeId=2 and seasonId<=${PRIOR_SEASON} and seasonId>=${PRIOR_SEASON}`);
   try {
-    resp = await fetchJSON(url, { retries: 3, timeoutMs: 30000 });
+    for (let start = 0; start < 5000; start += 100) {
+      const url = `https://api.nhle.com/stats/rest/en/skater/summary?isAggregate=false&isGame=false&sort=${sort}&start=${start}&limit=100&cayenneExp=${cay}`;
+      const resp = await fetchJSON(url, { retries: 3, timeoutMs: 30000 });
+      const rows = (resp && Array.isArray(resp.data)) ? resp.data : [];
+      data.push(...rows);
+      if (rows.length < 100 || (typeof resp?.total === 'number' && data.length >= resp.total)) break;
+    }
   } catch (err) {
     console.warn(`[rapm] WARNING: prior-season skater fetch failed (${err.message}). Rookie detection disabled — all players will use cohort prior.`);
     return new Set();
   }
-  const data = (resp && Array.isArray(resp.data)) ? resp.data : [];
   const ids = [];
   for (const row of data) {
     if (row && typeof row.playerId === 'number' && (row.gamesPlayed || 0) > 0) {
@@ -1950,7 +1971,9 @@ async function main() {
 
   // -- Phase 2: xG lookup + shifts per game -------------------------------
   console.log('[rapm] Fetching empirical xG lookup...');
-  const xgLookup = await fetchJSON(`${WORKER_BASE}/cached/xg-lookup`);
+  const xgLookup = process.env.LOCAL_XG_LOOKUP && fs.existsSync(process.env.LOCAL_XG_LOOKUP)
+    ? JSON.parse(fs.readFileSync(process.env.LOCAL_XG_LOOKUP, 'utf8'))
+    : await fetchJSON(`${WORKER_BASE}/cached/xg-lookup`);
   if (!xgLookup || !xgLookup.buckets) {
     console.error('[rapm] FATAL: xG lookup not available');
     process.exit(1);
@@ -1984,7 +2007,13 @@ async function main() {
     // Disk cache first — completed-game shifts never change, so a hit
     // lets us resume the build after rate-limit cool-down without
     // re-fetching thousands of already-seen games.
-    const diskShifts = cacheRead('shifts', gameId);
+    let diskShifts = cacheRead('shifts', gameId);
+    if ((!diskShifts || !diskShifts.length) && process.env.LOCAL_CACHE_DIR) {
+      const sp = path.join(process.env.LOCAL_CACHE_DIR, 'shifts', `${gameId}.json`);
+      if (fs.existsSync(sp)) {
+        try { diskShifts = JSON.parse(fs.readFileSync(sp, 'utf8')); } catch {}
+      }
+    }
     if (diskShifts && Array.isArray(diskShifts) && diskShifts.length > 0) {
       // Attach shots + enumerate windows via the normal path below.
       const windows = enumerateShiftWindows(game, diskShifts);
@@ -2711,6 +2740,15 @@ async function main() {
   const leaguePkXgaPerMin =
     totalPkPlayerMin > 0 ? totalPkXgaShare / totalPkPlayerMin : 0;
 
+  // Season-progress-aware lowSample cutoff: 40 GP in a full season, scaled
+  // down to 50% of the league max GP (floor 15) mid-season so healthy
+  // regulars aren't bumped onto the fallback EV blend at 35–39 GP.
+  let maxGpInSeason = 0;
+  for (const s of playerGames.values()) {
+    if (s.size > maxGpInSeason) maxGpInSeason = s.size;
+  }
+  const lowSampleCutoff = Math.min(40, Math.max(15, Math.round(maxGpInSeason * 0.5)));
+
   const players = {};
   for (const [pid, idx] of playerIdx.entries()) {
     const gp = (playerGames.get(pid) || new Set()).size;
@@ -2724,7 +2762,7 @@ async function main() {
       shifts: playerShifts.get(pid) || 0,
       minutes: Number((playerMinutes.get(pid) || 0).toFixed(2)),
       gp,
-      lowSample: gp < 40,
+      lowSample: gp < lowSampleCutoff,
       // Special-teams attribution (computed in the same pass; uses the
       // actual on-ice skater count for share, not a hardcoded 1/5).
       ppXGF: Number(pp.xgf.toFixed(4)),
@@ -2747,7 +2785,7 @@ async function main() {
       entry.offenseStandard = Number(betaOffStandard[idx].toFixed(4));
       entry.defenseStandard = Number(betaDefStandard[idx].toFixed(4));
       const pos = positions.get(pid);
-      entry.positionCohort = pos === 'D' ? 'D' : 'F';
+      entry.positionCohort = pos === 'G' ? 'G' : pos === 'D' ? 'D' : 'F';
     }
     players[String(pid)] = entry;
   }

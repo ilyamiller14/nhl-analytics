@@ -47,7 +47,7 @@ import type {
   TeamCapSummary,
   SeasonCapCommitment,
 } from '../types/contract';
-import { API_CONFIG } from '../config/api';
+import { fetchNhlStatsAllPages } from '../config/api';
 import { getCurrentSeason } from '../utils/seasonUtils';
 import './ManagementDashboard.css';
 
@@ -342,20 +342,19 @@ export default function ManagementDashboard() {
         const season = getCurrentSeason();
         const playerStats = new Map<number, { points: number; goals: number; assists: number; gamesPlayed: number }>();
 
-        // Fetch team stats summary which includes individual player stats
-        const url = `${API_CONFIG.NHL_STATS}/skater/summary?cayenneExp=seasonId=${season} and teamId=${teamData!.info.teamId}&limit=100`;
         try {
-          const resp = await fetch(url);
-          if (resp.ok) {
-            const data = await resp.json();
-            for (const s of (data.data || [])) {
-              playerStats.set(s.playerId, {
-                points: s.points || 0,
-                goals: s.goals || 0,
-                assists: s.assists || 0,
-                gamesPlayed: s.gamesPlayed || 0,
-              });
-            }
+          const rows = await fetchNhlStatsAllPages<any>('/skater/summary', season, {
+            sortProperty: 'playerId',
+            gameTypeId: 2,
+            extraClauses: [`teamId=${teamData!.info.teamId}`],
+          });
+          for (const s of rows) {
+            playerStats.set(s.playerId, {
+              points: s.points || 0,
+              goals: s.goals || 0,
+              assists: s.assists || 0,
+              gamesPlayed: s.gamesPlayed || 0,
+            });
           }
         } catch {
           // Fall back: use leaders data if available
