@@ -298,7 +298,7 @@ function PlayerProfile() {
       // (16:9) which letterboxed with large vertical dead zones in chat
       // previews, making the content appear tiny unless tapped open.
       const SHARE_CARD_WIDTH = 1080;
-      const SHARE_CARD_HEIGHT = 760;
+      const SHARE_CARD_HEIGHT = 820;
       const original = cardRef.current;
 
       // index.css has `@media (max-width: 768px) { html { font-size: 14px } }`
@@ -401,7 +401,7 @@ function PlayerProfile() {
       // double-scale the card on mobile and break the 1080×1080 target.
       clone.style.removeProperty('zoom');
       cardEl.setAttribute('data-share-capture-target', 'true');
-      cardEl.style.setProperty('aspect-ratio', '1080 / 760', 'important');
+      cardEl.style.setProperty('aspect-ratio', '1080 / 820', 'important');
       cardEl.style.setProperty('width', `${SHARE_CARD_WIDTH}px`, 'important');
       cardEl.style.setProperty('min-width', `${SHARE_CARD_WIDTH}px`, 'important');
       cardEl.style.setProperty('max-width', `${SHARE_CARD_WIDTH}px`, 'important');
@@ -1172,7 +1172,7 @@ function PlayerProfile() {
                   <span className="share-callout-badge">SOCIAL READY</span>
                   <h3 className="share-callout-title">Shareable Player Analytics Card</h3>
                   <p className="share-callout-desc">
-                    Ready-to-post 1080×760 graphic with speed percentiles, WAR impacts, and luck index.
+                    Ready-to-post 1080×820 graphic with speed percentiles, WAR impacts, and luck index.
                   </p>
                 </div>
                 <button

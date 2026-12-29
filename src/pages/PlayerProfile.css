@@ -717,7 +717,7 @@
   position: relative;
   width: 100%;
   max-width: 1080px;
-  aspect-ratio: 1080 / 760;
+  aspect-ratio: 1080 / 820;
   margin: 0 auto 1.5rem;
   padding: 0;
   background: #0c0c1d;
@@ -730,7 +730,7 @@
   top: 0;
   left: 0;
   width: 1080px;
-  height: 760px;
+  height: 820px;
   transform: scale(var(--card-scale, 1));
   transform-origin: top left;
 }

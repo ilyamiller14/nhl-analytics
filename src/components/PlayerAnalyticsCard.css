@@ -22,7 +22,7 @@
      downloaded image (no responsive restructuring). */
   width: 100%;
   max-width: 1080px;
-  aspect-ratio: 1080 / 760;
+  aspect-ratio: 1080 / 820;
   margin: 0 auto;
   background: linear-gradient(
     145deg,
