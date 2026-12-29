@@ -17,7 +17,7 @@ import XGTimeSeriesChart from './charts/XGTimeSeriesChart';
 import SpatialSignaturePanel from './charts/SpatialSignaturePanel';
 import WARBreakdown from './charts/WARBreakdown';
 import WARHistoryStrip from './charts/WARHistoryStrip';
-import type { WARResult } from '../services/warService';
+import { seasonLength, type WARResult } from '../services/warService';
 import { getTeamPrimaryColor } from '../constants/teams';
 import './PlayerAnalyticsCard.css';
 
@@ -563,12 +563,13 @@ export default function PlayerAnalyticsCard({
               const diverges = Math.abs(
                 warResult.WAR_market_per_82 - warResult.WAR_per_82
               ) > WAR_MARKET_DIVERGENCE_THRESHOLD;
-              const label = 'WAR / 82';
+              const seasonGames = seasonLength(warResult.sources.season);
+              const label = `WAR / ${seasonGames}`;
               const value = headline >= 0
                 ? `+${headline.toFixed(2)}`
                 : headline.toFixed(2);
               const sub = diverges && surplus != null
-                ? `MKT WAR/82: ${warResult.WAR_market_per_82 >= 0 ? '+' : ''}${warResult.WAR_market_per_82.toFixed(2)}`
+                ? `MKT WAR/${seasonGames}: ${warResult.WAR_market_per_82 >= 0 ? '+' : ''}${warResult.WAR_market_per_82.toFixed(2)}`
                 : `${warResult.WAR.toFixed(2)} cum WAR`;
               return <HeroStat label={label} value={value} sub={sub} />;
             })() : (
@@ -847,7 +848,7 @@ export default function PlayerAnalyticsCard({
                     position={historyPosition}
                     currentSeasonResult={warResult}
                     compact
-                    title="3-Year WAR/82"
+                    title={`3-Year WAR/${seasonLength(warResult?.sources.season)}`}
                   />
                 </div>
               )}

@@ -7,7 +7,7 @@
  * surfaces those sources so a viewer can interrogate the number.
  */
 
-import type { WARResult } from '../../services/warService';
+import { seasonLength, type WARResult } from '../../services/warService';
 import './WARBreakdown.css';
 
 interface Props {
@@ -232,17 +232,11 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
   // Pace multiplier — bars are cumulative across games played; this
   // converts any segment to its 82-game pace so a viewer can mentally
   // reconcile a partial-season number against a full-season expectation.
-  const paceMult = result.gamesPlayed > 0 ? 82 / result.gamesPlayed : 0;
+  const seasonGames = seasonLength(result.sources.season);
+  const paceMult = result.gamesPlayed > 0 ? seasonGames / result.gamesPlayed : 0;
 
-  // Projection delta = (82-GP pace − cumulative). Rendered as a faded
-  // extension on the same bar so a viewer sees at a glance "here's what
-  // this player has contributed so far, and here's what extrapolating
-  // that pace through a full 82-GP schedule would add." Only shown for
-  // <80 GP since full-season veterans have zero delta. Compact (share
-  // card) mode skips the projection because there's no room for the
-  // explainer paragraph and per-row dashed ticks read as overlapping
-  // strikethroughs.
-  const SHOW_PROJECTION = !compact && result.gamesPlayed > 0 && result.gamesPlayed < 80;
+  // Projection delta = (season-GP pace − cumulative).
+  const SHOW_PROJECTION = !compact && result.gamesPlayed > 0 && result.gamesPlayed < seasonGames - 2;
   const segValuesProj = segments.map((_, i) =>
     SHOW_PROJECTION ? segValuesWin[i] * paceMult : 0);
 
@@ -293,10 +287,10 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
         {SHOW_PROJECTION ? (
           <>
             {' '}each bar is cumulative WAR through {result.gamesPlayed} GP
-            ({(result.gamesPlayed / 82 * 100).toFixed(0)}% of an 82-GP season).
-            The <strong>dashed tick</strong> marks the 82-GP pace projection
+            ({(result.gamesPlayed / seasonGames * 100).toFixed(0)}% of an {seasonGames}-GP season).
+            The <strong>dashed tick</strong> marks the {seasonGames}-GP pace projection
             (×{paceMult.toFixed(2)}) — where the bar would end if the current
-            rate held through the remaining {82 - result.gamesPlayed} games.
+            rate held through the remaining {seasonGames - result.gamesPlayed} games.
             Numeric label is the cumulative value.
           </>
         ) : (
@@ -329,11 +323,11 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
             82-GP pace sub-stat below makes the relationship explicit.
           */}
           <span className="war-unit">WAR · {result.gamesPlayed} GP</span>
-          <span className="war-pace-sub">82-GP pace: {result.WAR_per_82.toFixed(2)}</span>
+          <span className="war-pace-sub">{seasonGames}-GP pace: {result.WAR_per_82.toFixed(2)}</span>
         </div>
         <div className="war-meta">
           <div>
-            <span className="war-label">82-GP pace</span>
+            <span className="war-label">{seasonGames}-GP pace</span>
             <span className="war-pace">{result.WAR_per_82.toFixed(2)}</span>
           </div>
           <div>
@@ -448,7 +442,7 @@ source: ${seg.sourceLabel}`}
                         opacity={0.85}
                       />
                       <title>
-                        {`${seg.label} — 82-GP pace marker at ${fmt(winsProj)} wins`}
+                        {`${seg.label} — ${seasonGames}-GP pace marker at ${fmt(winsProj)} wins`}
                       </title>
                     </g>
                   )}
@@ -508,7 +502,7 @@ source: ${seg.sourceLabel}`}
               </text>
               <rect x={barStartX} y={y} width={Math.max(cumW, 1)} height={rowHeight}
                 fill={mainColor} rx={2}>
-                <title>{`Total WAR — cumulative: ${fmt(cum)} wins · 82-GP pace: ${fmt(proj)} wins`}</title>
+                <title>{`Total WAR — cumulative: ${fmt(cum)} wins · ${seasonGames}-GP pace: ${fmt(proj)} wins`}</title>
               </rect>
               {!compact && SHOW_PROJECTION && deltaW > 0 && (
                 <g>
@@ -522,7 +516,7 @@ source: ${seg.sourceLabel}`}
                     strokeDasharray="2 2"
                     opacity={0.9}
                   />
-                  <title>{`82-GP pace marker at ${fmt(proj)} WAR`}</title>
+                  <title>{`${seasonGames}-GP pace marker at ${fmt(proj)} WAR`}</title>
                 </g>
               )}
               {(() => {

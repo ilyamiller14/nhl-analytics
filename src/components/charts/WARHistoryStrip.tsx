@@ -38,11 +38,12 @@
 import { useEffect, useState } from 'react';
 import type { WARHistoryEntry } from '../../services/warHistoryService';
 import { loadWARHistory } from '../../services/warHistoryService';
-import type {
-  WARResult,
-  GoalieWARResult,
-  WARComponents,
-  GoalieWARComponents,
+import {
+  seasonLength,
+  type WARResult,
+  type GoalieWARResult,
+  type WARComponents,
+  type GoalieWARComponents,
 } from '../../services/warService';
 import './WARHistoryStrip.css';
 
@@ -87,20 +88,14 @@ const num = (v: unknown): number =>
 // Normalize a cumulative goal-units component to per-82 so partial-season
 // points compare honestly against full-season prior years. WAR/82 is
 // already per-82 — those rows skip this transform.
-function per82(value: number, gamesPlayed: number): number {
+function per82(value: number, gamesPlayed: number, season?: string): number {
   if (gamesPlayed <= 0) return 0;
-  return (value * 82) / gamesPlayed;
+  return (value * seasonLength(season)) / gamesPlayed;
 }
 
-// Convert a goal-units WAR component into wins/82, using the season's
-// marginal-goals-per-win conversion. The top WARBreakdown bars are in
-// wins; this strip's per-component rows must use the same units so a
-// reader can compare "+3.70 EV offense" at the top with "+3.70 EV offense"
-// in the timeline. Without this, components render in goals and disagree
-// with the headline by a 6× factor (= goals-per-win).
-function compToWins82(value: number, gamesPlayed: number, mgpw: number): number {
+function compToWins82(value: number, gamesPlayed: number, mgpw: number, season?: string): number {
   const safeMgpw = Math.max(0.001, mgpw);
-  return per82(value, gamesPlayed) / safeMgpw;
+  return per82(value, gamesPlayed, season) / safeMgpw;
 }
 
 // Metric definitions: how to extract a value from a WARHistoryEntry. The
@@ -135,7 +130,7 @@ const SKATER_METRICS: MetricDef[] = [
     unit: 'wins/82',
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.evOffense), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.evOffense), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -144,7 +139,7 @@ const SKATER_METRICS: MetricDef[] = [
     unit: 'wins/82',
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.evDefense), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.evDefense), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   // Finishing + Playmaking are now in compact mode (replacing PP/PK).
@@ -160,7 +155,7 @@ const SKATER_METRICS: MetricDef[] = [
     unit: 'wins/82',
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.finishing), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.finishing), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -169,7 +164,7 @@ const SKATER_METRICS: MetricDef[] = [
     unit: 'wins/82',
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.playmaking), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.playmaking), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   // Full-mode-only rows below — the deep tab still shows PP/PK + the
@@ -184,7 +179,7 @@ const SKATER_METRICS: MetricDef[] = [
       // Historical seasons have no RAPM → no PP signal. Return null so
       // the renderer skips the data point entirely (no dot, no label).
       if (e.rapmAvailable === false) return null;
-      return compToWins82(num(c.powerPlay), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.powerPlay), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -195,7 +190,7 @@ const SKATER_METRICS: MetricDef[] = [
     extract: e => {
       const c = e.components as Partial<WARComponents>;
       if (e.rapmAvailable === false) return null;
-      return compToWins82(num(c.penaltyKill), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.penaltyKill), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -205,7 +200,7 @@ const SKATER_METRICS: MetricDef[] = [
     fullModeOnly: true,
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.secondaryPlaymaking), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.secondaryPlaymaking), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -218,7 +213,7 @@ const SKATER_METRICS: MetricDef[] = [
       const v = num(c.faceoffs);
       // Hide row entirely (return null) if the player took no faceoffs
       // in any season. Centers will have non-zero; wings/D won't.
-      return v === 0 ? null : compToWins82(v, e.gamesPlayed, e.marginalGoalsPerWin);
+      return v === 0 ? null : compToWins82(v, e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -228,7 +223,7 @@ const SKATER_METRICS: MetricDef[] = [
     fullModeOnly: true,
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.turnovers), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.turnovers), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
   {
@@ -238,7 +233,7 @@ const SKATER_METRICS: MetricDef[] = [
     fullModeOnly: true,
     extract: e => {
       const c = e.components as Partial<WARComponents>;
-      return compToWins82(num(c.penalties), e.gamesPlayed, e.marginalGoalsPerWin);
+      return compToWins82(num(c.penalties), e.gamesPlayed, e.marginalGoalsPerWin, e.season);
     },
   },
 ];
@@ -265,7 +260,7 @@ const GOALIE_METRICS: MetricDef[] = [
     unit: 'g/82',
     extract: e => {
       const c = e.components as Partial<GoalieWARComponents>;
-      return per82(num(c.savePerformance), e.gamesPlayed);
+      return per82(num(c.savePerformance), e.gamesPlayed, e.season);
     },
   },
   {
@@ -275,7 +270,7 @@ const GOALIE_METRICS: MetricDef[] = [
     fullModeOnly: true,
     extract: e => {
       const c = e.components as Partial<GoalieWARComponents>;
-      return per82(num(c.replacementAdjust), e.gamesPlayed);
+      return per82(num(c.replacementAdjust), e.gamesPlayed, e.season);
     },
   },
 ];

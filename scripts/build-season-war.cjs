@@ -703,12 +703,13 @@ function blankSkater(pid) {
     if (oh > 0) { arr.onIceXGF60.push(row.onIceXGF / oh); arr.onIceXGA60.push(row.onIceXGA / oh); }
     if (th > 0) { arr.takeawayPer60.push(row.takeaways / th); arr.giveawayPer60.push(row.giveaways / th); arr.blockPer60.push(row.blocks / th); }
   }
+  const seasonGames = parseInt(season.slice(0, 4), 10) >= 2026 ? 84 : 82;
   const posStats = (a) => {
     const s = x => x.slice().sort((p, q) => p - q);
     const ix = s(a.ixG60), gar = s(a.garPerGame);
     const oxf = s(a.onIceXGF60), oxa = s(a.onIceXGA60);
     const ta = s(a.takeawayPer60), ga2 = s(a.giveawayPer60), bl = s(a.blockPer60);
-    const p82 = gar.map(v => v * 82);
+    const p82 = gar.map(v => v * seasonGames);
     return {
       count: gar.length,
       medianIxGPer60: quantile(ix, 0.5),
@@ -727,7 +728,7 @@ function blankSkater(pid) {
     };
   };
   const gsaxPerGame = Object.values(goalies).filter(g => g.gamesPlayed >= 15).map(g => (g.xGFaced - g.goalsAllowed) / g.gamesPlayed).sort((a, b) => a - b);
-  const w82 = gsaxPerGame.map(v => (v * 82) / Math.max(0.001, marginalGoalsPerWin));
+  const w82 = gsaxPerGame.map(v => (v * seasonGames) / Math.max(0.001, marginalGoalsPerWin));
   const goaliesCtx = {
     count: gsaxPerGame.length,
     medianGSAxPerGame: quantile(gsaxPerGame, 0.5),

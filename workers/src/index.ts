@@ -4904,8 +4904,8 @@ async function buildLeagueContext(
   const replacementF = computeReplacementByTeamTOI(skaters, 'F', penaltyValue);
   const replacementD = computeReplacementByTeamTOI(skaters, 'D', penaltyValue);
 
-  const fStats = computePositionStats(fArr, replacementF ?? undefined);
-  const dStats = computePositionStats(dArr, replacementD ?? undefined);
+  const fStats = computePositionStats(fArr, replacementF ?? undefined, season);
+  const dStats = computePositionStats(dArr, replacementD ?? undefined, season);
 
   // Goalie statistics.
   // v6.4: cohort filter `GP >= 15` (was `GP >= 5`). Emergency call-up
@@ -4919,7 +4919,7 @@ async function buildLeagueContext(
     const gsax = g.xGFaced - g.goalsAllowed;
     gsaxPerGame.push(gsax / g.gamesPlayed);
   }
-  const gStats = computeGoalieStats(gsaxPerGame, marginalGoalsPerWin);
+  const gStats = computeGoalieStats(gsaxPerGame, marginalGoalsPerWin, season);
 
   // --- Empirical event goal values — derived from league followup counters.
   // Each value = (goals within 30s after event) / event count. Zero
@@ -4987,13 +4987,15 @@ interface PosArrays {
 function computePositionStats(
   arr: PosArrays,
   replacementOverride?: number,
+  season?: string,
 ): LeaguePositionStats {
   const ixSorted = arr.ixG60.slice().sort((a, b) => a - b);
   const garSorted = arr.garPerGame.slice().sort((a, b) => a - b);
   const count = garSorted.length;
+  const seasonGames = season && /^\d{8}$/.test(season) && parseInt(season.slice(0, 4), 10) >= 2026 ? 84 : 82;
   const garPer82Quantiles = [5, 10, 25, 50, 75, 90, 95, 99].map(p => ({
     p,
-    value: quantile(garSorted, p / 100) * 82,
+    value: quantile(garSorted, p / 100) * seasonGames,
   }));
   const sortedIfAny = (xs: number[]): number[] => xs.slice().sort((a, b) => a - b);
   const onF = sortedIfAny(arr.onIceXGF60);
@@ -5098,11 +5100,12 @@ function computeReplacementByTeamTOI(
   return mean;
 }
 
-function computeGoalieStats(gsaxPerGame: number[], marginalGoalsPerWin: number): LeagueGoalieStats {
+function computeGoalieStats(gsaxPerGame: number[], marginalGoalsPerWin: number, season?: string): LeagueGoalieStats {
   const sorted = gsaxPerGame.slice().sort((a, b) => a - b);
+  const seasonGamesG = season && /^\d{8}$/.test(season) && parseInt(season.slice(0, 4), 10) >= 2026 ? 84 : 82;
   const warPer82Quantiles = [5, 10, 25, 50, 75, 90, 95, 99].map(p => ({
     p,
-    value: (quantile(sorted, p / 100) * 82) / Math.max(0.001, marginalGoalsPerWin),
+    value: (quantile(sorted, p / 100) * seasonGamesG) / Math.max(0.001, marginalGoalsPerWin),
   }));
   return {
     count: sorted.length,

@@ -376,7 +376,7 @@ const BASE = (() => {
   return base;
 })();
 
-const CACHE_KEY_PREFIX = 'war_tables_v6_12_';
+const CACHE_KEY_PREFIX = 'war_tables_v6_14_';
 
 const loadedBySeason = new Map<string, WARTables>();
 const loadPromiseBySeason = new Map<string, Promise<WARTables | null>>();
@@ -897,11 +897,13 @@ export async function loadWARTables(season: string = '20252026'): Promise<WARTab
     // replacement-anchored + shot-shrunk scale used by computeGoalieWAR().
     const K_SHOTS_SHRINKAGE = 500;
     const mgwGoalie = Math.max(0.001, ctx.marginalGoalsPerWin || 6.25);
+    const startYearGoalie = /^\d{8}$/.test(season) ? parseInt(season.slice(0, 4), 10) : 2026;
+    const seasonGamesGoalie = startYearGoalie >= 2026 ? 84 : 82;
     const rosterGoalies = activeGoalies.slice(0, NHL_TEAM_COUNT * 2);
     const calibratedGoalieWarPer82: number[] = rosterGoalies.map(g => {
       const cGSAx = g.xGFaced * xgCalibration - g.goalsAllowed;
       const gWar = (cGSAx - calibratedReplacementGSAxPerGame * g.gamesPlayed) / mgwGoalie;
-      const rawPer82 = (gWar / g.gamesPlayed) * 82;
+      const rawPer82 = (gWar / g.gamesPlayed) * seasonGamesGoalie;
       const shrink = g.shotsFaced > 0 ? g.shotsFaced / (g.shotsFaced + K_SHOTS_SHRINKAGE) : 0;
       return rawPer82 * shrink;
     });

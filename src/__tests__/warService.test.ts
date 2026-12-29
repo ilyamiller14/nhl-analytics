@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeSkaterWAR, computeGoalieWAR } from '../services/warService';
+import { computeSkaterWAR, computeGoalieWAR, seasonLength } from '../services/warService';
 import type { LeagueContext, WARSkaterRow, WARGoalieRow } from '../services/warTableService';
 
 // Lock the load-bearing identity that the WAR breakdown chart relies on:
@@ -438,5 +438,12 @@ describe('computeSkaterWAR — math audit regression guards', () => {
     // (0.4 - 0.1) * 2.5 hrs = +0.75 goals (NOT negative fallback!)
     expect(res.components.evOffense).toBeCloseTo(0.75, 4);
     expect(res.notes.some(n => n.includes('prior-weighted'))).toBe(true);
+  });
+
+  it('uses 84 games for 2026-27+ seasons and 82 games for 2025-26 and earlier', () => {
+    expect(seasonLength('20242025')).toBe(82);
+    expect(seasonLength('20252026')).toBe(82);
+    expect(seasonLength('20262027')).toBe(84);
+    expect(seasonLength('20272028')).toBe(84);
   });
 });

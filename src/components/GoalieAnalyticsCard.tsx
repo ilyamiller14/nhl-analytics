@@ -20,7 +20,7 @@
  * future-work fix.
  */
 
-import type { GoalieWARResult } from '../services/warService';
+import { seasonLength, type GoalieWARResult } from '../services/warService';
 import type { GoalieAnalytics } from '../services/goalieAnalytics';
 import GoalieWARBreakdown from './charts/GoalieWARBreakdown';
 import GoalieSpatialPanel from './charts/GoalieSpatialPanel';
@@ -162,7 +162,7 @@ export default function GoalieAnalyticsCard({
                       }
                     >
                       {goalieWarResult.gamesPlayed >= 15
-                        ? `${goalieWarResult.WAR_per_82 >= 0 ? '+' : ''}${goalieWarResult.WAR_per_82.toFixed(2)} WAR/82`
+                        ? `${goalieWarResult.WAR_per_82 >= 0 ? '+' : ''}${goalieWarResult.WAR_per_82.toFixed(2)} WAR/${seasonLength(goalieWarResult.sources.season)}`
                         : `${goalieWarResult.WAR >= 0 ? '+' : ''}${goalieWarResult.WAR.toFixed(2)} WAR (${goalieWarResult.gamesPlayed} GP)`}
                     </span>
                   )}
@@ -350,7 +350,7 @@ export default function GoalieAnalyticsCard({
             position="G"
             currentSeasonResult={goalieWarResult}
             compact
-            title="3-Year WAR/82"
+            title={`3-Year WAR/${seasonLength(goalieWarResult?.sources.season)}`}
           />
         </div>
       </>

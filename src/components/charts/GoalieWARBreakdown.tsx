@@ -23,7 +23,7 @@
  *   - compact mode toggle for the share-card slot
  */
 
-import type { GoalieWARResult } from '../../services/warService';
+import { seasonLength, type GoalieWARResult } from '../../services/warService';
 import './WARBreakdown.css';
 
 interface Props {
@@ -118,9 +118,10 @@ export default function GoalieWARBreakdown({
 
   const segValuesWin = segments.map(seg => seg.value);
 
-  // 82-GP pace projection — only shown for stabilized sample (15+ GP, up to ~60 starts cap)
+  const seasonGames = seasonLength(result.sources.season);
+  // Full-season pace projection — only shown for stabilized sample (15+ GP, up to ~60 starts cap)
   const SHOW_PROJECTION = result.gamesPlayed >= 15 && result.gamesPlayed < 60;
-  const paceMult = result.gamesPlayed > 0 ? 82 / result.gamesPlayed : 0;
+  const paceMult = result.gamesPlayed > 0 ? seasonGames / result.gamesPlayed : 0;
   const segValuesProj = segments.map((_, i) =>
     SHOW_PROJECTION ? segValuesWin[i] * paceMult : 0);
 
@@ -176,7 +177,7 @@ export default function GoalieWARBreakdown({
         </div>
         <div className="war-meta">
           <div>
-            <span className="war-label">{result.gamesPlayed >= 15 ? '82-GP WAR pace' : 'Season Sample'}</span>
+            <span className="war-label">{result.gamesPlayed >= 15 ? `${seasonGames}-GP WAR pace` : 'Season Sample'}</span>
             <span className={`war-pace ${result.gamesPlayed >= 15 ? warClass : 'neutral'}`}>
               {result.gamesPlayed >= 15 ? `${result.WAR_per_82 >= 0 ? '+' : ''}${result.WAR_per_82.toFixed(2)}` : `${result.gamesPlayed} GP`}
             </span>
@@ -255,7 +256,7 @@ export default function GoalieWARBreakdown({
                 <title>
                   {`${seg.label}
 Cumulative: ${fmt(wins)} wins · ${result.gamesPlayed} GP
-${SHOW_PROJECTION ? `82-GP pace: ${fmt(winsProj)} wins (×${paceMult.toFixed(2)})` : ''}
+${SHOW_PROJECTION ? `${seasonGames}-GP pace: ${fmt(winsProj)} wins (×${paceMult.toFixed(2)})` : ''}
 ${seg.desc}
 source: ${seg.sourceLabel}`}
                 </title>
@@ -324,7 +325,7 @@ source: ${seg.sourceLabel}`}
               <rect x={barStartX} y={y} width={Math.max(cumW, 1)} height={rowHeight}
                 fill={mainColor} rx={2}>
                 <title>
-                  {`Total WAR — cumulative: ${fmt(cum)} wins · 82-GP pace: ${fmt(proj)} wins`}
+                  {`Total WAR — cumulative: ${fmt(cum)} wins · ${seasonGames}-GP pace: ${fmt(proj)} wins`}
                 </title>
               </rect>
               {SHOW_PROJECTION && deltaW > 0 && (

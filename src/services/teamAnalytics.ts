@@ -6,6 +6,7 @@
  */
 
 import type { TeamStats } from './teamStatsService';
+import { seasonLength } from './warService';
 
 export interface TeamAdvancedAnalytics {
   goalsForPerGame: number;
@@ -14,7 +15,7 @@ export interface TeamAdvancedAnalytics {
   powerPlayPct: number;
   penaltyKillPct: number;
   specialTeamsIndex: number; // PP% + PK% — a pure sum, not an estimate
-  pointsPace: number;        // Projection of current points-per-game over 82 games
+  pointsPace: number;        // Projection of current points-per-game over season length
 }
 
 export function calculateTeamAnalytics(stats: TeamStats): TeamAdvancedAnalytics {
@@ -29,6 +30,6 @@ export function calculateTeamAnalytics(stats: TeamStats): TeamAdvancedAnalytics 
     powerPlayPct: ppPct,
     penaltyKillPct: pkPct,
     specialTeamsIndex: Math.round((ppPct + pkPct) * 10) / 10,
-    pointsPace: gp > 0 ? Math.round((stats.points / gp) * 82) : 0,
+    pointsPace: gp > 0 ? Math.round((stats.points / gp) * seasonLength()) : 0,
   };
 }

@@ -84,12 +84,7 @@ function deploymentBandFor(row: WARSkaterRow): DeploymentBand | null {
  * this approximation only for the cohort-median derivation; for the
  * individual player's band we still use the WARSkaterRow.
  */
-const rapmDeploymentMedianCache = new WeakMap<
-  RAPMArtifact,
-  Record<DeploymentBand, { offense: number | null; defense: number | null; n: number }>
->();
-
-// v6.6 — position-mean cache for the offense recentering. Computed once
+// Position-mean cache for symmetric offense + defense recentering. Computed once
 // per artifact, keyed by the artifact reference (WeakMap). Means are taken
 // over qualified (!lowSample) players only.
 const rapmPositionMeansCache = new WeakMap<
@@ -135,72 +130,6 @@ function deriveRAPMPositionMeans(
     D: { offense: acc.D.n > 0 ? acc.D.offSum / acc.D.n : 0, defense: acc.D.n > 0 ? acc.D.defSum / acc.D.n : 0, n: acc.D.n },
   };
   rapmPositionMeansCache.set(rapm, out);
-  return out;
-}
-
-function deriveRAPMDeploymentMedians(
-  rapm: RAPMArtifact,
-): Record<DeploymentBand, { offense: number | null; defense: number | null; n: number }> {
-  const cached = rapmDeploymentMedianCache.get(rapm);
-  if (cached) return cached;
-
-  const buckets: Record<DeploymentBand, { offense: number[]; defense: number[] }> = {
-    'D-top': { offense: [], defense: [] },
-    'D-mid': { offense: [], defense: [] },
-    'D-bot': { offense: [], defense: [] },
-    'F-top': { offense: [], defense: [] },
-    'F-mid': { offense: [], defense: [] },
-    'F-bot': { offense: [], defense: [] },
-  };
-
-  for (const entry of Object.values(rapm.players)) {
-    if (entry.lowSample) continue;
-    if (isLikelyGoalieRAPMEntry(entry)) continue;
-    if (!entry.gp || entry.gp < 35) continue;
-    // Total game minutes = 5v5 minutes + PP minutes + PK minutes. The
-    // artifact's `minutes` field is 5v5; ppMinutes/pkMinutes ride on
-    // schema v2+. Together they reconstruct total TOI for the band cut.
-    const totalMin =
-      (entry.minutes || 0) + (entry.ppMinutes || 0) + (entry.pkMinutes || 0);
-    if (totalMin <= 0) continue;
-    const minPerGame = totalMin / entry.gp;
-    const cohort: 'F' | 'D' | null =
-      entry.positionCohort === 'D' ? 'D' :
-      entry.positionCohort === 'F' ? 'F' :
-      null;
-    if (!cohort) continue;
-    let band: DeploymentBand;
-    if (cohort === 'D') {
-      band = minPerGame >= 22 ? 'D-top' : minPerGame >= 18 ? 'D-mid' : 'D-bot';
-    } else {
-      band = minPerGame >= 18 ? 'F-top' : minPerGame >= 14 ? 'F-mid' : 'F-bot';
-    }
-    buckets[band].offense.push(entry.offense);
-    buckets[band].defense.push(entry.defense);
-  }
-
-  const medianOf = (arr: number[]): number | null => {
-    if (arr.length === 0) return null;
-    const s = arr.slice().sort((a, b) => a - b);
-    const mid = (s.length - 1) / 2;
-    const lo = Math.floor(mid), hi = Math.ceil(mid);
-    return lo === hi ? s[lo] : 0.5 * (s[lo] + s[hi]);
-  };
-
-  const out = {} as Record<DeploymentBand, { offense: number | null; defense: number | null; n: number }>;
-  for (const band of Object.keys(buckets) as DeploymentBand[]) {
-    const b = buckets[band];
-    out[band] = {
-      n: b.offense.length,
-      // Require ≥5 entries in a cell to publish a median — same threshold
-      // used for the on-ice xGF/A baselines. Below that, return null and
-      // the consumer falls through to the un-corrected RAPM coefficient.
-      offense: b.offense.length >= 5 ? medianOf(b.offense) : null,
-      defense: b.defense.length >= 5 ? medianOf(b.defense) : null,
-    };
-  }
-
-  rapmDeploymentMedianCache.set(rapm, out);
   return out;
 }
 
@@ -426,6 +355,12 @@ function percentileFromQuantiles(
 //     resort fallback when assistedShotIxG isn't on the row (legacy
 //     artifact with no fresh worker build).
 // ============================================================================
+
+/** Official NHL regular-season length: 84 games starting 2026–27, 82 prior. */
+export function seasonLength(season?: string): number {
+  const startYear = season && /^\d{8}$/.test(season) ? parseInt(season.slice(0, 4), 10) : 2026;
+  return startYear >= 2026 ? 84 : 82;
+}
 
 export function computeSkaterWAR(
   row: WARSkaterRow,
@@ -747,13 +682,6 @@ export function computeSkaterWAR(
     context.teamTotals?.[teamAbbrev || ''] ??
     null;
 
-  // RAPM-by-band medians for the principled-RAPM path. Lazy-derived from
-  // the rapm artifact the first time we see it. Empty (null medians)
-  // when the RAPM artifact is absent or the band is too thin.
-  const rapmBandMedians = rapm ? deriveRAPMDeploymentMedians(rapm) : null;
-  const rapmBandCell =
-    rapmBandMedians && deploymentBand ? rapmBandMedians[deploymentBand] : null;
-
   // Inverse-variance blend weights, derived at load time from the
   // cross-player distributions of team-relative and league-median
   // deltas (see warTableService.loadWARTables). Fall back to 50/50 if
@@ -815,40 +743,18 @@ export function computeSkaterWAR(
     // in their headline number; we converge on the "subtract cohort
     // median from defense coefficient" form because it preserves the
     // breakdown bar's interpretability.
-    const rapmDefenseCorrected =
-      rapmBandCell?.defense != null
-        ? rapmEntry.defense - rapmBandCell.defense
-        : rapmEntry.defense;
-    // v6.6 — Position-mean offense recentering.
-    //
-    // Mathematical fact about ridge RAPM: the sum of any shift's 5 on-ice
-    // player offense coefficients (3F + 2D) ≈ league baseline xGF/60 minus
-    // other regression terms. With a strong prior, F and D distributions
-    // don't end up identical — they trade off around the constraint.
-    // Empirically (v6.6 pipeline, λ=100, global mean prior): F mean
-    // offense = 0.159, D mean offense = 0.256. The 0.10 mean gap is
-    // structural — D-men have FEWER players per shift (2 vs 3), so their
-    // dummies attract proportionally more variance per coefficient. Not
-    // a skill difference, a regression-geometry consequence.
-    //
-    // Fix: subtract each player's POSITION mean from their offense
-    // coefficient. This recenters F coefficients on zero and D coefficients
-    // on zero independently — eliminating the +0.10 D head-start without
-    // intra-band comparisons (which over-penalized elite D-top players
-    // whose peers are also elite — Makar dropped from #12 to #24 under
-    // band correction because his peer median was inflated).
-    //
-    // The position means are derived in deriveRAPMPositionMeans (cached
-    // per artifact) using the qualified, non-lowSample players.
-    //
-    // Defense uses BAND median (existing v6.3 logic) because deployment
-    // headwind is asymmetric — top-pair D face tougher matchups
-    // defensively (a real headwind to remove). Offense doesn't have the
-    // same matchup asymmetry, so position-mean is sufficient.
+    // Use position-mean recentering for BOTH offense and defense (symmetric,
+    // zero arbitrary 21m/17m/13m cutoffs). In BOTH 2025-26 and 2026-27 real
+    // data, D-top median RAPM defense (-0.246 / -0.273) was BETTER than
+    // D-bot (-0.287 / -0.328) — subtracting band medians penalized top-pair
+    // D for earning top-pair minutes and gave bottom-pair D (e.g. Dillon) a
+    // free +0.054 xGA/60 boost over top-pair D (e.g. Luke Hughes).
     const rapmPositionMeans = rapm ? deriveRAPMPositionMeans(rapm) : null;
     const positionKey: 'F' | 'D' = positionGroup(row.positionCode) === 'D' ? 'D' : 'F';
     const positionMeanOffense = rapmPositionMeans?.[positionKey].offense ?? 0;
+    const positionMeanDefense = rapmPositionMeans?.[positionKey].defense ?? 0;
     const rapmOffenseCorrected = rapmEntry.offense - positionMeanOffense;
+    const rapmDefenseCorrected = rapmEntry.defense - positionMeanDefense;
     evOffense = rapmOffenseCorrected * rapm5v5Hours;
     evDefense = rapmDefenseCorrected * rapm5v5Hours;
   } else {
@@ -1227,10 +1133,11 @@ export function computeSkaterWAR(
   // which corresponds to ~35 GP for a top-6 forward. 20 GP was
   // declaring "stabilized" well below the published reliability point.
   const STABILIZATION_GP = 35;
-  const rawWARPer82 = row.gamesPlayed > 0 ? (WAR / row.gamesPlayed) * 82 : 0;
+  const seasonGames = seasonLength(context.season);
+  const rawWARPer82 = row.gamesPlayed > 0 ? (WAR / row.gamesPlayed) * seasonGames : 0;
   const shrinkageFactor = Math.min(1, row.gamesPlayed / STABILIZATION_GP);
   const WAR_per_82 = rawWARPer82 * shrinkageFactor;
-  const rawWARMarketPer82 = row.gamesPlayed > 0 ? (WAR_market / row.gamesPlayed) * 82 : 0;
+  const rawWARMarketPer82 = row.gamesPlayed > 0 ? (WAR_market / row.gamesPlayed) * seasonGames : 0;
   const WAR_market_per_82 = rawWARMarketPer82 * shrinkageFactor;
 
   const percentile = percentileFromQuantiles(
@@ -1423,7 +1330,8 @@ export function computeGoalieWAR(
   // toward 0 using K_SHOTS = 500 phantom shots at replacement-level
   // GSAx.
   const K_SHOTS_SHRINKAGE = 500;
-  const rawWARPer82 = row.gamesPlayed > 0 ? (WAR / row.gamesPlayed) * 82 : 0;
+  const seasonGamesGoalie = seasonLength(context.season);
+  const rawWARPer82 = row.gamesPlayed > 0 ? (WAR / row.gamesPlayed) * seasonGamesGoalie : 0;
   const shotShrinkage = row.shotsFaced > 0
     ? row.shotsFaced / (row.shotsFaced + K_SHOTS_SHRINKAGE)
     : 0;
