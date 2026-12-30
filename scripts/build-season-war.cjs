@@ -423,6 +423,15 @@ function blankSkater(pid) {
     dzFaceoffWins: 0, dzFaceoffFollowupGoalsAgainst: 0,
     hits: 0, hitFollowupGoalsFor: 0,
     blocks: 0, blockFollowupGoalsAgainstSuppressed: 0,
+    // Calibrated net-value & 5v5 incremental-lift counters
+    ppGoalsActual: 0, shGoalsActual: 0, nonOffsettingPenMinTaken: 0,
+    goals5v5: 0, sec5v5: 0,
+    takeaways5v5: 0, takeaway5v5FollowupGF: 0,
+    giveaways5v5: 0, giveaway5v5FollowupGA: 0,
+    ozFaceoffWins5v5: 0, ozFaceoff5v5FollowupGF: 0,
+    ozFaceoffLosses5v5: 0, ozFaceoff5v5LossFollowupGF: 0,
+    dzFaceoffWins5v5: 0, dzFaceoff5v5FollowupGA: 0,
+    dzFaceoffLosses5v5: 0, dzFaceoff5v5LossFollowupGA: 0,
   };
   const getSk = pid => (skaters[pid] || (skaters[pid] = blankSkater(pid)));
   const getGo = pid => (goalies[pid] || (goalies[pid] = {
@@ -456,7 +465,9 @@ function blankSkater(pid) {
     const homeTeamId = g.homeTeamId;
     const gamePlayers = new Set();
     const recent = [];
+    const gamePenalties = [];
     let prevPlay = null, prevPlayTime = -Infinity;
+    let prevPer = 0, prevClk = 0, prevSit = '';
     const lastShotByTeam = {};
 
     for (const play of (g.plays || [])) {
@@ -464,6 +475,13 @@ function blankSkater(pid) {
       const type = play.typeDescKey;
       const period = play.periodDescriptor?.number || 1;
       const playTime = parseClock(play.timeInPeriod, period);
+      const sit = play.situationCode || '';
+      const is5v5 = sit === '1551';
+      const bothGoaliesIn = sit.length === 4 && sit[0] === '1' && sit[3] === '1';
+      if (sit.length === 4 && period === prevPer && playTime >= prevClk && prevSit === '1551') {
+        counters.sec5v5 += (playTime - prevClk);
+      }
+      prevPer = period; prevClk = playTime; prevSit = sit;
       const d = play.details || {};
       const teamId = d.eventOwnerTeamId;
       while (recent.length > 0 && playTime - recent[0].time > FOLLOWUP_WINDOW_SEC) recent.shift();
@@ -504,9 +522,14 @@ function blankSkater(pid) {
             row.iShotsFenwick += 1;
             row.ixG += xg;
             if (type === 'goal') row.iG += 1;
-            if (strength === '5v5') { row.shots_5v5++; row.ixG_5v5 += xg; if (type === 'goal') row.iG_5v5++; }
-            else if (strength === 'pp') { row.shots_pp++; row.ixG_pp += xg; if (type === 'goal') row.iG_pp++; }
-            else if (strength === 'sh') { row.shots_sh++; row.ixG_sh += xg; if (type === 'goal') row.iG_sh++; }
+            if (strength === '5v5' && bothGoaliesIn) { row.shots_5v5++; row.ixG_5v5 += xg; if (type === 'goal') row.iG_5v5++; }
+            else if (strength === 'pp' && bothGoaliesIn) { row.shots_pp++; row.ixG_pp += xg; if (type === 'goal') row.iG_pp++; }
+            else if (strength === 'sh' && bothGoaliesIn) { row.shots_sh++; row.ixG_sh += xg; if (type === 'goal') row.iG_sh++; }
+            if (type === 'goal' && bothGoaliesIn) {
+              if (is5v5) counters.goals5v5++;
+              else if (strength === 'pp') counters.ppGoalsActual++;
+              else if (strength === 'sh') counters.shGoalsActual++;
+            }
 
             const pmap = perGameShots[shooterId] || (perGameShots[shooterId] = {});
             const b = pmap[g.gameId] || (pmap[g.gameId] = { iG: 0, ixG: 0, shots: 0, date: g.gameDate || '' });
@@ -549,10 +572,28 @@ function blankSkater(pid) {
             }
             if (type === 'goal' && typeof teamId === 'number') {
               for (const ev of recent) {
-                if (ev.type === 'takeaway' && ev.teamId === teamId) counters.takeawayFollowupGoalsFor++;
-                if (ev.type === 'giveaway' && ev.teamId !== teamId) counters.giveawayFollowupGoalsAgainst++;
-                if (ev.type === 'faceoff-oz-win' && ev.teamId === teamId) counters.ozFaceoffFollowupGoalsFor++;
-                if (ev.type === 'faceoff-dz-win' && ev.teamId !== teamId) counters.dzFaceoffFollowupGoalsAgainst++;
+                if (ev.type === 'takeaway' && ev.teamId === teamId) {
+                  counters.takeawayFollowupGoalsFor++;
+                  if (ev.is5v5 && is5v5) counters.takeaway5v5FollowupGF++;
+                }
+                if (ev.type === 'giveaway' && ev.teamId !== teamId) {
+                  counters.giveawayFollowupGoalsAgainst++;
+                  if (ev.is5v5 && is5v5) counters.giveaway5v5FollowupGA++;
+                }
+                if (ev.type === 'faceoff-oz-win' && ev.teamId === teamId) {
+                  counters.ozFaceoffFollowupGoalsFor++;
+                  if (ev.is5v5 && is5v5) counters.ozFaceoff5v5FollowupGF++;
+                }
+                if (ev.type === 'faceoff-oz-loss' && ev.teamId === teamId && ev.is5v5 && is5v5) {
+                  counters.ozFaceoff5v5LossFollowupGF++;
+                }
+                if (ev.type === 'faceoff-dz-win' && ev.teamId !== teamId) {
+                  counters.dzFaceoffFollowupGoalsAgainst++;
+                  if (ev.is5v5 && is5v5) counters.dzFaceoff5v5FollowupGA++;
+                }
+                if (ev.type === 'faceoff-dz-loss' && ev.teamId !== teamId && ev.is5v5 && is5v5) {
+                  counters.dzFaceoff5v5LossFollowupGA++;
+                }
                 if (ev.type === 'hit' && ev.teamId === teamId) counters.hitFollowupGoalsFor++;
               }
             }
@@ -575,12 +616,19 @@ function blankSkater(pid) {
           || (tc === 'MAJ' && /fighting/.test(dk))
           || mins >= 10;
         if (!isNonPPPenalty) {
-          if (d.drawnByPlayerId) { gamePlayers.add(d.drawnByPlayerId); const r = getSk(d.drawnByPlayerId); r.penaltiesDrawn++; r.penaltyMinutesDrawn += mins; }
-          if (d.committedByPlayerId) { gamePlayers.add(d.committedByPlayerId); const r = getSk(d.committedByPlayerId); r.penaltiesTaken++; r.penaltyMinutesTaken += mins; }
+          gamePenalties.push({
+            period,
+            playTime,
+            teamId,
+            mins,
+            drawnByPlayerId: d.drawnByPlayerId || null,
+            committedByPlayerId: d.committedByPlayerId || null,
+          });
         }
       }
       if (type === 'faceoff') {
         const z = d.zoneCode;
+        const oppId = typeof teamId === 'number' ? (teamId === homeTeamId ? g.awayTeamId : g.homeTeamId) : null;
         if (d.winningPlayerId) {
           gamePlayers.add(d.winningPlayerId); const r = getSk(d.winningPlayerId); r.faceoffWins++;
           if (z === 'O') r.ozFaceoffWins++; else if (z === 'D') r.dzFaceoffWins++; else if (z === 'N') r.nzFaceoffWins++;
@@ -590,19 +638,68 @@ function blankSkater(pid) {
           if (z === 'O') r.ozFaceoffLosses++; else if (z === 'D') r.dzFaceoffLosses++; else if (z === 'N') r.nzFaceoffLosses++;
         }
         if (typeof teamId === 'number') {
-          if (z === 'O') { counters.ozFaceoffWins++; recent.push({ time: playTime, type: 'faceoff-oz-win', teamId }); }
-          else if (z === 'D') { counters.dzFaceoffWins++; recent.push({ time: playTime, type: 'faceoff-dz-win', teamId }); }
+          if (z === 'O') {
+            counters.ozFaceoffWins++;
+            recent.push({ time: playTime, type: 'faceoff-oz-win', teamId, is5v5 });
+            if (is5v5) counters.ozFaceoffWins5v5++;
+            if (is5v5 && typeof oppId === 'number') {
+              counters.dzFaceoffLosses5v5++;
+              recent.push({ time: playTime, type: 'faceoff-dz-loss', teamId: oppId, is5v5 });
+            }
+          } else if (z === 'D') {
+            counters.dzFaceoffWins++;
+            recent.push({ time: playTime, type: 'faceoff-dz-win', teamId, is5v5 });
+            if (is5v5) counters.dzFaceoffWins5v5++;
+            if (is5v5 && typeof oppId === 'number') {
+              counters.ozFaceoffLosses5v5++;
+              recent.push({ time: playTime, type: 'faceoff-oz-loss', teamId: oppId, is5v5 });
+            }
+          }
         }
       }
-      if (type === 'takeaway' && d.playerId) { gamePlayers.add(d.playerId); getSk(d.playerId).takeaways++; counters.takeaways++; if (typeof teamId === 'number') recent.push({ time: playTime, type: 'takeaway', teamId }); }
-      if (type === 'giveaway' && d.playerId) { gamePlayers.add(d.playerId); getSk(d.playerId).giveaways++; counters.giveaways++; if (typeof teamId === 'number') recent.push({ time: playTime, type: 'giveaway', teamId }); }
-      if (type === 'hit' && d.hittingPlayerId) { gamePlayers.add(d.hittingPlayerId); getSk(d.hittingPlayerId).hits++; counters.hits++; if (typeof teamId === 'number') recent.push({ time: playTime, type: 'hit', teamId }); }
+      if (type === 'takeaway' && d.playerId) { gamePlayers.add(d.playerId); getSk(d.playerId).takeaways++; counters.takeaways++; if (is5v5) counters.takeaways5v5++; if (typeof teamId === 'number') recent.push({ time: playTime, type: 'takeaway', teamId, is5v5 }); }
+      if (type === 'giveaway' && d.playerId) { gamePlayers.add(d.playerId); getSk(d.playerId).giveaways++; counters.giveaways++; if (is5v5) counters.giveaways5v5++; if (typeof teamId === 'number') recent.push({ time: playTime, type: 'giveaway', teamId, is5v5 }); }
+      if (type === 'hit' && d.hittingPlayerId) { gamePlayers.add(d.hittingPlayerId); getSk(d.hittingPlayerId).hits++; counters.hits++; if (typeof teamId === 'number') recent.push({ time: playTime, type: 'hit', teamId, is5v5 }); }
       if (type === 'blocked-shot' && d.blockingPlayerId) { gamePlayers.add(d.blockingPlayerId); getSk(d.blockingPlayerId).blocks++; counters.blocks++; }
 
       if ((type === 'goal' || type === 'shot-on-goal' || type === 'missed-shot' || type === 'blocked-shot') && typeof teamId === 'number') {
         lastShotByTeam[teamId] = playTime;
       }
       prevPlay = play; prevPlayTime = playTime;
+    }
+    // Cancel offsetting 2-min minors on opposing teams at the exact same
+    // (period, clock) before crediting/charging players — matching minors
+    // play 4v4 and never create a power play.
+    const minorsByStamp = new Map();
+    for (const pen of gamePenalties) {
+      if (pen.mins !== 2) continue;
+      const key = `${pen.period}:${pen.playTime}`;
+      let list = minorsByStamp.get(key);
+      if (!list) { list = []; minorsByStamp.set(key, list); }
+      list.push(pen);
+    }
+    for (const list of minorsByStamp.values()) {
+      const home = list.filter(p => p.teamId === homeTeamId);
+      const away = list.filter(p => p.teamId !== homeTeamId);
+      const pairs = Math.min(home.length, away.length);
+      for (let i = 0; i < pairs; i++) {
+        home[i].cancelled = true;
+        away[i].cancelled = true;
+      }
+    }
+    for (const pen of gamePenalties) {
+      if (pen.cancelled) continue;
+      if (pen.drawnByPlayerId) {
+        gamePlayers.add(pen.drawnByPlayerId);
+        const r = getSk(pen.drawnByPlayerId);
+        r.penaltiesDrawn++; r.penaltyMinutesDrawn += pen.mins;
+      }
+      if (pen.committedByPlayerId) {
+        gamePlayers.add(pen.committedByPlayerId);
+        const r = getSk(pen.committedByPlayerId);
+        r.penaltiesTaken++; r.penaltyMinutesTaken += pen.mins;
+        counters.nonOffsettingPenMinTaken += pen.mins;
+      }
     }
     for (const s of shifts) {
       const [sMm, sSs] = (s.startTime || '00:00').split(':').map(n => parseInt(n, 10) || 0);
@@ -685,7 +782,13 @@ function blankSkater(pid) {
   const totPPToi = allSk.reduce((a, r) => a + r.toiPpSeconds, 0);
   const totPPIxG = allSk.reduce((a, r) => a + (r.ixG_pp || 0), 0);
   const leagueXGPer60 = totTOI > 0 ? totIxG / (totTOI / 3600) : 0;
-  const ppXGPerMinute = (totPPToi / 5 / 60) > 0 ? totPPIxG / (totPPToi / 5 / 60) : 0;
+  // True empirical net goals per non-offsetting charged penalty minute:
+  // (actual PP goals − actual SH goals) ÷ non-offsetting penalty minutes taken.
+  // Automatically accounts for early PP endings (goals cancel the minor),
+  // overlapping 5v3s, SHG risk, and excludes pulled-goalie 6v5/5v6.
+  const ppXGPerMinute = counters.nonOffsettingPenMinTaken > 0
+    ? (counters.ppGoalsActual - counters.shGoalsActual) / counters.nonOffsettingPenMinTaken
+    : ((totPPToi / 5 / 60) > 0 ? totPPIxG / (totPPToi / 5 / 60) : 0);
   const penaltyValue = ppXGPerMinute * 2;
 
   const emptyArr = () => ({ ixG60: [], garPerGame: [], onIceXGF60: [], onIceXGA60: [], takeawayPer60: [], giveawayPer60: [], blockPer60: [] });
@@ -737,8 +840,30 @@ function blankSkater(pid) {
     q99GSAxPerGame: quantile(gsaxPerGame, 0.99),
     warPer82Quantiles: [5, 10, 25, 50, 75, 90, 95, 99].map(p => ({ p, value: quantile(w82, p / 100) })),
   };
-  const ozRate = counters.ozFaceoffWins > 0 ? counters.ozFaceoffFollowupGoalsFor / counters.ozFaceoffWins : undefined;
-  const dzRate = counters.dzFaceoffWins > 0 ? counters.dzFaceoffFollowupGoalsAgainst / counters.dzFaceoffWins : undefined;
+  // True 5v5 baseline & counterfactual lifts (zero hardcoded constants):
+  //   • Faceoffs: symmetric 5v5 Win − Loss 30s goal-rate swing (no PP/EN inflation)
+  //   • Turnovers: 5v5 30s follow-up rate MINUS random 30s 5v5 baseline
+  const baseline5v5GoalsPer30s = counters.sec5v5 > 0
+    ? (counters.goals5v5 / 2) / (counters.sec5v5 / 30)
+    : 0;
+  const ozWin5v5 = counters.ozFaceoffWins5v5 > 0 ? counters.ozFaceoff5v5FollowupGF / counters.ozFaceoffWins5v5 : 0;
+  const ozLoss5v5 = counters.ozFaceoffLosses5v5 > 0 ? counters.ozFaceoff5v5LossFollowupGF / counters.ozFaceoffLosses5v5 : 0;
+  const dzLoss5v5 = counters.dzFaceoffLosses5v5 > 0 ? counters.dzFaceoff5v5LossFollowupGA / counters.dzFaceoffLosses5v5 : 0;
+  const dzWin5v5 = counters.dzFaceoffWins5v5 > 0 ? counters.dzFaceoff5v5FollowupGA / counters.dzFaceoffWins5v5 : 0;
+  const ozRate = counters.ozFaceoffWins5v5 > 0 && counters.ozFaceoffLosses5v5 > 0
+    ? Math.max(0, ozWin5v5 - ozLoss5v5)
+    : (counters.ozFaceoffWins > 0 ? counters.ozFaceoffFollowupGoalsFor / counters.ozFaceoffWins : undefined);
+  const dzRate = counters.dzFaceoffWins5v5 > 0 && counters.dzFaceoffLosses5v5 > 0
+    ? Math.max(0, dzLoss5v5 - dzWin5v5)
+    : (counters.dzFaceoffWins > 0 ? counters.dzFaceoffFollowupGoalsAgainst / counters.dzFaceoffWins : undefined);
+  const taRateRaw = counters.takeaways5v5 > 0 ? counters.takeaway5v5FollowupGF / counters.takeaways5v5 : undefined;
+  const gaRateRaw = counters.giveaways5v5 > 0 ? counters.giveaway5v5FollowupGA / counters.giveaways5v5 : undefined;
+  const takeawayGoalValue = taRateRaw != null
+    ? Math.max(0, taRateRaw - baseline5v5GoalsPer30s)
+    : (counters.takeaways > 0 ? counters.takeawayFollowupGoalsFor / counters.takeaways : undefined);
+  const giveawayGoalValue = gaRateRaw != null
+    ? Math.max(0, gaRateRaw - baseline5v5GoalsPer30s)
+    : (counters.giveaways > 0 ? counters.giveawayFollowupGoalsAgainst / counters.giveaways : undefined);
   const context = {
     season,
     computedAt: new Date().toISOString(),
@@ -748,11 +873,12 @@ function blankSkater(pid) {
     goalies: goaliesCtx,
     leagueXGPer60,
     ppXGPerMinute,
+    baseline5v5GoalsPer30s,
     ozGoalRatePerWin: ozRate,
     dzGoalRateAgainstPerWin: dzRate,
     faceoffValuePerWin: ozRate != null || dzRate != null ? ((ozRate || 0) + (dzRate || 0)) / 2 : undefined,
-    takeawayGoalValue: counters.takeaways > 0 ? counters.takeawayFollowupGoalsFor / counters.takeaways : undefined,
-    giveawayGoalValue: counters.giveaways > 0 ? counters.giveawayFollowupGoalsAgainst / counters.giveaways : undefined,
+    takeawayGoalValue,
+    giveawayGoalValue,
     hitGoalValue: counters.hits > 0 ? counters.hitFollowupGoalsFor / counters.hits : undefined,
     teamTotals,
   };

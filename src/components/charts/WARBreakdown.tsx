@@ -174,7 +174,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       color: "",
       desc: faceoffPending
         ? 'Pending: faceoffValuePerWin missing from league_context.'
-        : `Zone-aware wins × value-per-flip, discounted by ${(foDisc ?? 0.5).toFixed(2)} (${foDisc != null ? 'data-derived' : 'literature fallback'}) because RAPM already captures some of the resulting possession xG.`,
+        : `Zone-aware wins × empirical 5v5 (Win − Loss) 30s goal-rate swing, discounted by ${(foDisc ?? 0.15).toFixed(2)} because RAPM already captures most of the resulting possession xG.`,
       pending: faceoffPending,
       sourceLabel: 'league_context.ozGoalRatePerWin / dzGoalRateAgainstPerWin × faceoffPossessionDiscount',
     },
@@ -185,7 +185,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       color: "",
       desc: turnoverPending
         ? 'Pending: takeaway/giveaway goal values missing from league_context.'
-        : `Takeaways credited, giveaways penalized, all shrunk by ${(toShr ?? 0.25).toFixed(2)} (${toShr != null ? 'data-derived' : 'literature fallback'}) because RAPM on-ice xGF already captures the xG impact.`,
+        : `Takeaways credited and giveaways penalized using 5v5 incremental 30s goal lift above random 5v5 baseline, shrunk by ${(toShr ?? 0.25).toFixed(2)} because RAPM on-ice xG already captures much of the impact.`,
       pending: turnoverPending,
       sourceLabel: 'league_context.takeaway/giveawayGoalValue × turnoverShrinkage',
     },
@@ -201,7 +201,7 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       label: 'Discipline',
       value: c.penalties,
       color: "",
-      desc: `Net PP-creating penalty minutes (drawn − taken) × ${(s.penaltyValue / 2).toFixed(3)} xG/min. Excludes fighting majors, misconducts, bench minors, and penalty shots.`,
+      desc: `Net non-offsetting PP-creating penalty minutes (drawn − taken) × ${s.penaltyValue.toFixed(3)} net (PP−SH) goals per 2-min minor. Excludes offsetting 4v4 minors, fighting majors, misconducts, bench minors, and penalty shots.`,
       pending: false,
       sourceLabel: 'league_context.ppXGPerMinute × 2',
     },
@@ -582,7 +582,7 @@ source: ${seg.sourceLabel}`}
       <p className="war-footer">
         All inputs from this season ({s.season}):
         {' '}marginal goals/win = {s.marginalGoalsPerWin.toFixed(2)} (Pythagorean from standings) ·
-        {' '}penalty value = {s.penaltyValue.toFixed(3)} goals (league PP xG/min × 2) ·
+        {' '}penalty value = {s.penaltyValue.toFixed(3)} net goals/minor (empirical PP−SH / non-offsetting min) ·
         {' '}replacement baseline = {s.replacementGARPerGame.toFixed(3)} GAR/game (32-team replacement pool · {result.position}) ·
         {' '}median ixG/60 ({result.position}) = {s.leagueMedianGARPerGame.toFixed(2)} ·
         {' '}on-ice xGF/60 = {s.medianOnIceXGF60 != null ? s.medianOnIceXGF60.toFixed(2) : 'pending'} ·

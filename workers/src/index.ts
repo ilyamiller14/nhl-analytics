@@ -3409,6 +3409,7 @@ interface LeagueContext {
   skaters: { F: LeaguePositionStats; D: LeaguePositionStats };
   goalies: LeagueGoalieStats;
   ppXGPerMinute: number;
+  baseline5v5GoalsPer30s?: number;
   // v3: empirical goal values derived from followup-window counts.
   // Each = (goals scored in 30s after event by the owning team) / event count.
   // All computed from this season's PBP only — no hardcoded constants.
@@ -3909,6 +3910,24 @@ interface WARPartial {
     hitFollowupGoalsFor: number;
     blocks: number;
     blockFollowupGoalsAgainstSuppressed: number; // shots prevented counted as xG suppressed
+    // Calibrated net-value & 5v5 incremental-lift counters (optional for older partials)
+    ppGoalsActual?: number;
+    shGoalsActual?: number;
+    nonOffsettingPenMinTaken?: number;
+    goals5v5?: number;
+    sec5v5?: number;
+    takeaways5v5?: number;
+    takeaway5v5FollowupGF?: number;
+    giveaways5v5?: number;
+    giveaway5v5FollowupGA?: number;
+    ozFaceoffWins5v5?: number;
+    ozFaceoff5v5FollowupGF?: number;
+    ozFaceoffLosses5v5?: number;
+    ozFaceoff5v5LossFollowupGF?: number;
+    dzFaceoffWins5v5?: number;
+    dzFaceoff5v5FollowupGA?: number;
+    dzFaceoffLosses5v5?: number;
+    dzFaceoff5v5LossFollowupGA?: number;
   };
 }
 
@@ -3985,6 +4004,14 @@ async function buildWARChunkTeam(
       dzFaceoffWins: 0, dzFaceoffFollowupGoalsAgainst: 0,
       hits: 0, hitFollowupGoalsFor: 0,
       blocks: 0, blockFollowupGoalsAgainstSuppressed: 0,
+      ppGoalsActual: 0, shGoalsActual: 0, nonOffsettingPenMinTaken: 0,
+      goals5v5: 0, sec5v5: 0,
+      takeaways5v5: 0, takeaway5v5FollowupGF: 0,
+      giveaways5v5: 0, giveaway5v5FollowupGA: 0,
+      ozFaceoffWins5v5: 0, ozFaceoff5v5FollowupGF: 0,
+      ozFaceoffLosses5v5: 0, ozFaceoff5v5LossFollowupGF: 0,
+      dzFaceoffWins5v5: 0, dzFaceoff5v5FollowupGA: 0,
+      dzFaceoffLosses5v5: 0, dzFaceoff5v5LossFollowupGA: 0,
     };
   }
   const counters = partial.leagueCounters;
@@ -4156,13 +4183,21 @@ async function buildWARChunkTeam(
     };
 
     // --- Followup-goal tracking buffer ---
-    // Each entry: { time, type, teamId, zone, isFaceoffWin }
+    // Each entry: { time, type, teamId, is5v5 }
     type FollowupEntry = {
       time: number;
-      type: 'takeaway' | 'giveaway' | 'faceoff-oz-win' | 'faceoff-dz-win' | 'hit';
+      type: 'takeaway' | 'giveaway' | 'faceoff-oz-win' | 'faceoff-oz-loss' | 'faceoff-dz-win' | 'faceoff-dz-loss' | 'hit';
       teamId: number;
+      is5v5: boolean;
     };
     const recent: FollowupEntry[] = [];
+    const gamePenalties: Array<{
+      period: number; playTime: number; teamId: number; mins: number;
+      drawnByPlayerId: number | null; committedByPlayerId: number | null; cancelled?: boolean;
+    }> = [];
+    let prevPer = 0;
+    let prevClk = 0;
+    let prevSit = '';
 
     for (const play of plays) {
       // Exclude shootout rounds from WAR/GSAx counts.
@@ -4170,6 +4205,13 @@ async function buildWARChunkTeam(
       const type = play.typeDescKey;
       const period = play.periodDescriptor?.number || 1;
       const playTime = parseClock(play.timeInPeriod, period);
+      const sit = play.situationCode || '';
+      const is5v5 = sit === '1551';
+      const bothGoaliesIn = sit.length === 4 && sit[0] === '1' && sit[3] === '1';
+      if (sit.length === 4 && period === prevPer && playTime >= prevClk && prevSit === '1551') {
+        counters.sec5v5 = (counters.sec5v5 || 0) + (playTime - prevClk);
+      }
+      prevPer = period; prevClk = playTime; prevSit = sit;
       const d = play.details || {};
       const teamId = d.eventOwnerTeamId;
 
@@ -4227,18 +4269,23 @@ async function buildWARChunkTeam(
 
             // v5.5 per-strength shooter split (see buildWARTables for
             // the matching aggregation in the non-chunked path).
-            if (strength === '5v5') {
+            if (strength === '5v5' && bothGoaliesIn) {
               row.shots_5v5 = (row.shots_5v5 || 0) + 1;
               row.ixG_5v5 = (row.ixG_5v5 || 0) + xg;
               if (type === 'goal') row.iG_5v5 = (row.iG_5v5 || 0) + 1;
-            } else if (strength === 'pp') {
+            } else if (strength === 'pp' && bothGoaliesIn) {
               row.shots_pp = (row.shots_pp || 0) + 1;
               row.ixG_pp = (row.ixG_pp || 0) + xg;
               if (type === 'goal') row.iG_pp = (row.iG_pp || 0) + 1;
-            } else if (strength === 'sh') {
+            } else if (strength === 'sh' && bothGoaliesIn) {
               row.shots_sh = (row.shots_sh || 0) + 1;
               row.ixG_sh = (row.ixG_sh || 0) + xg;
               if (type === 'goal') row.iG_sh = (row.iG_sh || 0) + 1;
+            }
+            if (type === 'goal' && bothGoaliesIn) {
+              if (is5v5) counters.goals5v5 = (counters.goals5v5 || 0) + 1;
+              else if (strength === 'pp') counters.ppGoalsActual = (counters.ppGoalsActual || 0) + 1;
+              else if (strength === 'sh') counters.shGoalsActual = (counters.shGoalsActual || 0) + 1;
             }
 
             // v5.4 split-half: record per-game shooting tally so finalize
@@ -4320,10 +4367,28 @@ async function buildWARChunkTeam(
             // --- Followup-goal credit for buffered events ---
             if (type === 'goal' && typeof teamId === 'number') {
               for (const ev of recent) {
-                if (ev.type === 'takeaway' && ev.teamId === teamId) counters.takeawayFollowupGoalsFor += 1;
-                if (ev.type === 'giveaway' && ev.teamId !== teamId) counters.giveawayFollowupGoalsAgainst += 1;
-                if (ev.type === 'faceoff-oz-win' && ev.teamId === teamId) counters.ozFaceoffFollowupGoalsFor += 1;
-                if (ev.type === 'faceoff-dz-win' && ev.teamId !== teamId) counters.dzFaceoffFollowupGoalsAgainst += 1;
+                if (ev.type === 'takeaway' && ev.teamId === teamId) {
+                  counters.takeawayFollowupGoalsFor += 1;
+                  if (ev.is5v5 && is5v5) counters.takeaway5v5FollowupGF = (counters.takeaway5v5FollowupGF || 0) + 1;
+                }
+                if (ev.type === 'giveaway' && ev.teamId !== teamId) {
+                  counters.giveawayFollowupGoalsAgainst += 1;
+                  if (ev.is5v5 && is5v5) counters.giveaway5v5FollowupGA = (counters.giveaway5v5FollowupGA || 0) + 1;
+                }
+                if (ev.type === 'faceoff-oz-win' && ev.teamId === teamId) {
+                  counters.ozFaceoffFollowupGoalsFor += 1;
+                  if (ev.is5v5 && is5v5) counters.ozFaceoff5v5FollowupGF = (counters.ozFaceoff5v5FollowupGF || 0) + 1;
+                }
+                if (ev.type === 'faceoff-oz-loss' && ev.teamId === teamId && ev.is5v5 && is5v5) {
+                  counters.ozFaceoff5v5LossFollowupGF = (counters.ozFaceoff5v5LossFollowupGF || 0) + 1;
+                }
+                if (ev.type === 'faceoff-dz-win' && ev.teamId !== teamId) {
+                  counters.dzFaceoffFollowupGoalsAgainst += 1;
+                  if (ev.is5v5 && is5v5) counters.dzFaceoff5v5FollowupGA = (counters.dzFaceoff5v5FollowupGA || 0) + 1;
+                }
+                if (ev.type === 'faceoff-dz-loss' && ev.teamId !== teamId && ev.is5v5 && is5v5) {
+                  counters.dzFaceoff5v5LossFollowupGA = (counters.dzFaceoff5v5LossFollowupGA || 0) + 1;
+                }
                 if (ev.type === 'hit' && ev.teamId === teamId) counters.hitFollowupGoalsFor += 1;
               }
             }
@@ -4345,20 +4410,14 @@ async function buildWARChunkTeam(
           || (tc === 'MAJ' && /fighting/.test(dk))
           || mins >= 10;
         if (!isNonPPPenalty) {
-          const drawnBy = d.drawnByPlayerId;
-          const committedBy = d.committedByPlayerId;
-          if (drawnBy) {
-            gamePlayers.add(drawnBy);
-            const r = getOrCreateSkater(drawnBy);
-            r.penaltiesDrawn += 1;
-            r.penaltyMinutesDrawn = (r.penaltyMinutesDrawn || 0) + mins;
-          }
-          if (committedBy) {
-            gamePlayers.add(committedBy);
-            const r = getOrCreateSkater(committedBy);
-            r.penaltiesTaken += 1;
-            r.penaltyMinutesTaken = (r.penaltyMinutesTaken || 0) + mins;
-          }
+          gamePenalties.push({
+            period,
+            playTime,
+            teamId,
+            mins,
+            drawnByPlayerId: d.drawnByPlayerId || null,
+            committedByPlayerId: d.committedByPlayerId || null,
+          });
         }
       }
 
@@ -4389,12 +4448,23 @@ async function buildWARChunkTeam(
         }
         // League-level tallies for empirical followup value.
         if (typeof winningTeamId === 'number') {
+          const oppTeamId = winningTeamId === homeTeamId ? awayTeamId : homeTeamId;
           if (zone === 'O') {
             counters.ozFaceoffWins += 1;
-            recent.push({ time: playTime, type: 'faceoff-oz-win', teamId: winningTeamId });
+            recent.push({ time: playTime, type: 'faceoff-oz-win', teamId: winningTeamId, is5v5 });
+            if (is5v5) counters.ozFaceoffWins5v5 = (counters.ozFaceoffWins5v5 || 0) + 1;
+            if (is5v5 && typeof oppTeamId === 'number') {
+              counters.dzFaceoffLosses5v5 = (counters.dzFaceoffLosses5v5 || 0) + 1;
+              recent.push({ time: playTime, type: 'faceoff-dz-loss', teamId: oppTeamId, is5v5 });
+            }
           } else if (zone === 'D') {
             counters.dzFaceoffWins += 1;
-            recent.push({ time: playTime, type: 'faceoff-dz-win', teamId: winningTeamId });
+            recent.push({ time: playTime, type: 'faceoff-dz-win', teamId: winningTeamId, is5v5 });
+            if (is5v5) counters.dzFaceoffWins5v5 = (counters.dzFaceoffWins5v5 || 0) + 1;
+            if (is5v5 && typeof oppTeamId === 'number') {
+              counters.ozFaceoffLosses5v5 = (counters.ozFaceoffLosses5v5 || 0) + 1;
+              recent.push({ time: playTime, type: 'faceoff-oz-loss', teamId: oppTeamId, is5v5 });
+            }
           }
         }
       }
@@ -4407,7 +4477,8 @@ async function buildWARChunkTeam(
           const r = getOrCreateSkater(pid);
           r.takeaways = (r.takeaways || 0) + 1;
           counters.takeaways += 1;
-          if (typeof teamId === 'number') recent.push({ time: playTime, type: 'takeaway', teamId });
+          if (is5v5) counters.takeaways5v5 = (counters.takeaways5v5 || 0) + 1;
+          if (typeof teamId === 'number') recent.push({ time: playTime, type: 'takeaway', teamId, is5v5 });
         }
       }
       if (type === 'giveaway') {
@@ -4417,7 +4488,8 @@ async function buildWARChunkTeam(
           const r = getOrCreateSkater(pid);
           r.giveaways = (r.giveaways || 0) + 1;
           counters.giveaways += 1;
-          if (typeof teamId === 'number') recent.push({ time: playTime, type: 'giveaway', teamId });
+          if (is5v5) counters.giveaways5v5 = (counters.giveaways5v5 || 0) + 1;
+          if (typeof teamId === 'number') recent.push({ time: playTime, type: 'giveaway', teamId, is5v5 });
         }
       }
 
@@ -4429,7 +4501,7 @@ async function buildWARChunkTeam(
           const r = getOrCreateSkater(pid);
           r.hits = (r.hits || 0) + 1;
           counters.hits += 1;
-          if (typeof teamId === 'number') recent.push({ time: playTime, type: 'hit', teamId });
+          if (typeof teamId === 'number') recent.push({ time: playTime, type: 'hit', teamId, is5v5 });
         }
       }
 
@@ -4451,6 +4523,41 @@ async function buildWARChunkTeam(
       }
       prevPlay = play;
       prevPlayTime = playTime;
+    }
+    // Cancel offsetting 2-min minors on opposing teams at the exact same
+    // (period, clock) — matching minors play 4v4 and never create a PP.
+    const minorsByStamp = new Map<string, typeof gamePenalties>();
+    for (const pen of gamePenalties) {
+      if (pen.mins !== 2) continue;
+      const key = `${pen.period}:${pen.playTime}`;
+      const list = minorsByStamp.get(key) || [];
+      list.push(pen);
+      minorsByStamp.set(key, list);
+    }
+    for (const list of minorsByStamp.values()) {
+      const home = list.filter(p => p.teamId === homeTeamId);
+      const away = list.filter(p => p.teamId !== homeTeamId);
+      const pairs = Math.min(home.length, away.length);
+      for (let i = 0; i < pairs; i++) {
+        home[i].cancelled = true;
+        away[i].cancelled = true;
+      }
+    }
+    for (const pen of gamePenalties) {
+      if (pen.cancelled) continue;
+      if (pen.drawnByPlayerId) {
+        gamePlayers.add(pen.drawnByPlayerId);
+        const r = getOrCreateSkater(pen.drawnByPlayerId);
+        r.penaltiesDrawn += 1;
+        r.penaltyMinutesDrawn = (r.penaltyMinutesDrawn || 0) + pen.mins;
+      }
+      if (pen.committedByPlayerId) {
+        gamePlayers.add(pen.committedByPlayerId);
+        const r = getOrCreateSkater(pen.committedByPlayerId);
+        r.penaltiesTaken += 1;
+        r.penaltyMinutesTaken = (r.penaltyMinutesTaken || 0) + pen.mins;
+        counters.nonOffsettingPenMinTaken = (counters.nonOffsettingPenMinTaken || 0) + pen.mins;
+      }
     }
     void awayTeamId; // suppress lint
 
@@ -4851,7 +4958,10 @@ async function buildLeagueContext(
   // (5× the wall-clock PP seconds), so divide by 5 to get league PP
   // seconds, then by 60 for minutes.
   const leaguePPMinutes = totalPPToi / 5 / 60;
-  let ppXGPerMinute = leaguePPMinutes > 0 ? totalPPIxG / leaguePPMinutes : 0;
+  let ppXGPerMinute =
+    counters && (counters.nonOffsettingPenMinTaken || 0) > 0
+      ? ((counters.ppGoalsActual || 0) - (counters.shGoalsActual || 0)) / counters.nonOffsettingPenMinTaken!
+      : (leaguePPMinutes > 0 ? totalPPIxG / leaguePPMinutes : 0);
   // Fallback to the legacy single-bucket multiplier when the per-strength
   // split fields aren't populated (older PBP without v5.5 emit).
   if (!(ppXGPerMinute > 0)) {
@@ -4925,13 +5035,27 @@ async function buildLeagueContext(
   // Each value = (goals within 30s after event) / event count. Zero
   // hardcoded — all inputs from this season's PBP.
   const c = counters;
-  const takeawayGoalValue = c && c.takeaways > 0 ? c.takeawayFollowupGoalsFor / c.takeaways : undefined;
-  const giveawayGoalValue = c && c.giveaways > 0 ? c.giveawayFollowupGoalsAgainst / c.giveaways : undefined;
-  // Faceoff value: combine OZ+DZ signals — winning an OZ faceoff produces
-  // extra goals for your team; winning a DZ faceoff prevents goals against.
-  // Net value per net-win ≈ avg(OZ follow-up rate + DZ prevention rate).
-  const ozGoalRatePerWin = c && c.ozFaceoffWins > 0 ? c.ozFaceoffFollowupGoalsFor / c.ozFaceoffWins : undefined;
-  const dzGoalRateAgainstPerWin = c && c.dzFaceoffWins > 0 ? c.dzFaceoffFollowupGoalsAgainst / c.dzFaceoffWins : undefined;
+  const baseline5v5GoalsPer30s = c && (c.sec5v5 || 0) > 0
+    ? ((c.goals5v5 || 0) / 2) / (c.sec5v5! / 30)
+    : 0;
+  const taRateRaw = c && (c.takeaways5v5 || 0) > 0 ? (c.takeaway5v5FollowupGF || 0) / c.takeaways5v5! : undefined;
+  const gaRateRaw = c && (c.giveaways5v5 || 0) > 0 ? (c.giveaway5v5FollowupGA || 0) / c.giveaways5v5! : undefined;
+  const takeawayGoalValue = taRateRaw != null
+    ? Math.max(0, taRateRaw - baseline5v5GoalsPer30s)
+    : (c && c.takeaways > 0 ? c.takeawayFollowupGoalsFor / c.takeaways : undefined);
+  const giveawayGoalValue = gaRateRaw != null
+    ? Math.max(0, gaRateRaw - baseline5v5GoalsPer30s)
+    : (c && c.giveaways > 0 ? c.giveawayFollowupGoalsAgainst / c.giveaways : undefined);
+  const ozWin5v5 = c && (c.ozFaceoffWins5v5 || 0) > 0 ? (c.ozFaceoff5v5FollowupGF || 0) / c.ozFaceoffWins5v5! : 0;
+  const ozLoss5v5 = c && (c.ozFaceoffLosses5v5 || 0) > 0 ? (c.ozFaceoff5v5LossFollowupGF || 0) / c.ozFaceoffLosses5v5! : 0;
+  const dzLoss5v5 = c && (c.dzFaceoffLosses5v5 || 0) > 0 ? (c.dzFaceoff5v5LossFollowupGA || 0) / c.dzFaceoffLosses5v5! : 0;
+  const dzWin5v5 = c && (c.dzFaceoffWins5v5 || 0) > 0 ? (c.dzFaceoff5v5FollowupGA || 0) / c.dzFaceoffWins5v5! : 0;
+  const ozGoalRatePerWin = c && (c.ozFaceoffWins5v5 || 0) > 0 && (c.ozFaceoffLosses5v5 || 0) > 0
+    ? Math.max(0, ozWin5v5 - ozLoss5v5)
+    : (c && c.ozFaceoffWins > 0 ? c.ozFaceoffFollowupGoalsFor / c.ozFaceoffWins : undefined);
+  const dzGoalRateAgainstPerWin = c && (c.dzFaceoffWins5v5 || 0) > 0 && (c.dzFaceoffLosses5v5 || 0) > 0
+    ? Math.max(0, dzLoss5v5 - dzWin5v5)
+    : (c && c.dzFaceoffWins > 0 ? c.dzFaceoffFollowupGoalsAgainst / c.dzFaceoffWins : undefined);
   const faceoffValuePerWin = ozGoalRatePerWin != null || dzGoalRateAgainstPerWin != null
     ? ((ozGoalRatePerWin || 0) + (dzGoalRateAgainstPerWin || 0)) / 2
     : undefined;
@@ -4949,6 +5073,7 @@ async function buildLeagueContext(
     skaters: { F: fStats, D: dStats },
     goalies: gStats,
     ppXGPerMinute,
+    baseline5v5GoalsPer30s,
     faceoffValuePerWin,
     // v4: zone-split faceoff value so the client can credit OZ-specialist
     // centers (Kopitar-types) and DZ-specialist shutdown centers
