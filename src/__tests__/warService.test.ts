@@ -446,4 +446,45 @@ describe('computeSkaterWAR — math audit regression guards', () => {
     expect(seasonLength('20262027')).toBe(84);
     expect(seasonLength('20272028')).toBe(84);
   });
+
+  it('centers A1 and A2 playmaking around position mean/GP while keeping Total WAR invariant', () => {
+    const row: WARSkaterRow = {
+      ...kucherovLikeRow(),
+      positionCode: 'D',
+      gamesPlayed: 27,
+      assistedShotG_5v5: 2,
+      assistedShotG_5v5_A2: 0,
+    };
+    const alpha1 = 0.35;
+    const alpha2 = 0.28;
+    const meanA1D = 0.091;
+    const meanA2D = 0.098;
+    const uncenteredCtx = makeContext({
+      playmakingAttribution: alpha1,
+      secondaryPlaymakingAttribution: alpha2,
+    });
+    const centeredCtx = makeContext({
+      playmakingAttribution: alpha1,
+      secondaryPlaymakingAttribution: alpha2,
+      meanA1PerGame: { F: 0.114, D: meanA1D },
+      meanA2PerGame: { F: 0.076, D: meanA2D },
+      skaters: {
+        ...uncenteredCtx.skaters,
+        D: {
+          ...uncenteredCtx.skaters.D,
+          replacementGARPerGame:
+            uncenteredCtx.skaters.D.replacementGARPerGame - (alpha1 * meanA1D + alpha2 * meanA2D),
+        },
+      },
+    });
+    const uncentered = computeSkaterWAR(row, uncenteredCtx);
+    const centered = computeSkaterWAR(row, centeredCtx);
+    // 2 A1 in 27 GP < 0.091*27 (2.457) -> negative; 0 A2 -> negative.
+    expect(centered.components.playmaking).toBeLessThan(0);
+    expect(centered.components.secondaryPlaymaking).toBeLessThan(0);
+    // Total WAR is mathematically identical after shifting replacementGARPerGame.
+    expect(centered.WAR).toBeCloseTo(uncentered.WAR, 6);
+    // Replacement adjustment shifts up by the exact same position offset.
+    expect(centered.components.replacementAdjust).toBeGreaterThan(uncentered.components.replacementAdjust);
+  });
 });

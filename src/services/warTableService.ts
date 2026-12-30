@@ -297,6 +297,13 @@ export interface LeagueContext {
   leagueMeanFinishingPerGame?: number;
   leagueMeanA1AssistedResidualPerA1?: number;
   leagueMeanA2AssistedResidualPerA2?: number;
+  /** Position-stratified (F/D) pooled 5v5 primary/secondary assist means per
+   *  game played. Used by warService to center Playmaking (A1) and (A2) so 0
+   *  means "average peer at your position" — matching EVo, EVd, Finishing,
+   *  and Turnovers. Subtracting a position constant per GP cancels identically
+   *  with replacementGARPerGame × GP, keeping every skater's Total WAR invariant. */
+  meanA1PerGame?: { F: number; D: number };
+  meanA2PerGame?: { F: number; D: number };
   /** v6.4: skater-side xG calibration constant. The empirical xG model
    *  under-predicts league goals by ~30% (avg ~0.074 xG/shot vs ~0.107
    *  actual SH%); the goalies pipeline already rescales `xGFaced` by
@@ -376,7 +383,7 @@ const BASE = (() => {
   return base;
 })();
 
-const CACHE_KEY_PREFIX = 'war_tables_v6_14_';
+const CACHE_KEY_PREFIX = 'war_tables_v6_15_';
 
 const loadedBySeason = new Map<string, WARTables>();
 const loadPromiseBySeason = new Map<string, Promise<WARTables | null>>();
@@ -443,6 +450,9 @@ export async function loadWARTables(season: string = '20252026'): Promise<WARTab
     let totGP = 0;
     let totA1G_5v5 = 0, totA1IxG_5v5 = 0;
     let totA2G_5v5 = 0, totA2IxG_5v5 = 0;
+    const posA1 = { F: 0, D: 0 };
+    const posA2 = { F: 0, D: 0 };
+    const posGP = { F: 0, D: 0 };
     for (const s of Object.values(skPayload.players)) {
       totIxG += s.ixG || 0;
       totShots += s.iShotsFenwick || 0;
@@ -452,7 +462,21 @@ export async function loadWARTables(season: string = '20252026'): Promise<WARTab
       totA1IxG_5v5 += s.assistedShotIxG_5v5 || 0;
       totA2G_5v5 += s.assistedShotG_5v5_A2 || 0;
       totA2IxG_5v5 += s.assistedShotIxG_5v5_A2 || 0;
+      if (s.positionCode !== 'G' && s.gamesPlayed > 0) {
+        const key = s.positionCode === 'D' ? 'D' : 'F';
+        posA1[key] += s.assistedShotG_5v5 || 0;
+        posA2[key] += s.assistedShotG_5v5_A2 || 0;
+        posGP[key] += s.gamesPlayed;
+      }
     }
+    const meanA1PerGame = {
+      F: posGP.F > 0 ? posA1.F / posGP.F : 0,
+      D: posGP.D > 0 ? posA1.D / posGP.D : 0,
+    };
+    const meanA2PerGame = {
+      F: posGP.F > 0 ? posA2.F / posGP.F : 0,
+      D: posGP.D > 0 ? posA2.D / posGP.D : 0,
+    };
     const leagueIxGPerShot = totShots > 0 ? totIxG / totShots : 0;
     const skaterXgCalibration = totIxG > 0 ? totIG / totIxG : 1.0;
     // v6.7 — additive league-mean recentering. Replaces the multiplicative
@@ -941,6 +965,8 @@ export async function loadWARTables(season: string = '20252026'): Promise<WARTab
         leagueMeanFinishingPerGame,
         leagueMeanA1AssistedResidualPerA1,
         leagueMeanA2AssistedResidualPerA2,
+        meanA1PerGame,
+        meanA2PerGame,
         finishingShrinkageK,
         baselineBlendTeamWeight,
         teamOnIceTotals,

@@ -107,8 +107,8 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       value: c.playmaking,
       color: "",
       desc: pmA1 != null
-        ? `5v5 primary assists × data-derived attribution (${pmA1.toFixed(2)}). Excludes PP/SH/3v3 assists — PP xG is credited in Power play.`
-        : `5v5 primary assists × data-derived attribution fraction based on how strongly A1/60 correlates with team on-ice xGF. Excludes PP/SH/3v3 assists.`,
+        ? `5v5 primary assists above ${result.position} peer average/GP × data-derived attribution (${pmA1.toFixed(2)}). Positive = more primary assists than an average ${result.position}; negative = fewer. Excludes PP/SH/3v3 assists.`
+        : `5v5 primary assists above ${result.position} peer average/GP × data-derived attribution fraction based on how strongly A1/60 correlates with team on-ice xGF. Excludes PP/SH/3v3 assists.`,
       pending: false,
       sourceLabel: `league_context.playmakingAttribution`,
     },
@@ -118,8 +118,8 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       value: c.secondaryPlaymaking,
       color: "",
       desc: pmA2 != null
-        ? `5v5 secondary assists × data-derived attribution (${pmA2.toFixed(2)}). Excludes PP/SH/3v3 assists — PP xG is credited in Power play.`
-        : `5v5 secondary assists × data-derived attribution fraction. Excludes PP/SH/3v3 assists.`,
+        ? `5v5 secondary assists above ${result.position} peer average/GP × data-derived attribution (${pmA2.toFixed(2)}). Positive = more secondary assists than an average ${result.position}; negative = fewer. Excludes PP/SH/3v3 assists.`
+        : `5v5 secondary assists above ${result.position} peer average/GP × data-derived attribution fraction. Excludes PP/SH/3v3 assists.`,
       pending: false,
       sourceLabel: `league_context.secondaryPlaymakingAttribution`,
     },
@@ -583,7 +583,7 @@ source: ${seg.sourceLabel}`}
         All inputs from this season ({s.season}):
         {' '}marginal goals/win = {s.marginalGoalsPerWin.toFixed(2)} (Pythagorean from standings) ·
         {' '}penalty value = {s.penaltyValue.toFixed(3)} goals (league PP xG/min × 2) ·
-        {' '}replacement baseline = {s.replacementGARPerGame.toFixed(3)} GAR/game (10th-%ile {result.position}) ·
+        {' '}replacement baseline = {s.replacementGARPerGame.toFixed(3)} GAR/game (32-team replacement pool · {result.position}) ·
         {' '}median ixG/60 ({result.position}) = {s.leagueMedianGARPerGame.toFixed(2)} ·
         {' '}on-ice xGF/60 = {s.medianOnIceXGF60 != null ? s.medianOnIceXGF60.toFixed(2) : 'pending'} ·
         {' '}on-ice xGA/60 = {s.medianOnIceXGA60 != null ? s.medianOnIceXGA60.toFixed(2) : 'pending'} ·

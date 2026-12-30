@@ -519,11 +519,13 @@ export function computeSkaterWAR(
   // Public WAR (EH, JFresh, Bacon WAR 1.1) all accept this overlap. The
   // alternative — orthogonal but broken — produced visibly wrong results.
   let playmaking = 0;
+  const posKeyForAssists: 'F' | 'D' = pos === 'D' ? 'D' : 'F';
+  const meanA1 = context.meanA1PerGame?.[posKeyForAssists] ?? 0;
   if (
     typeof row.assistedShotG_5v5 === 'number' &&
     typeof context.playmakingAttribution === 'number'
   ) {
-    playmaking = context.playmakingAttribution * row.assistedShotG_5v5;
+    playmaking = context.playmakingAttribution * (row.assistedShotG_5v5 - meanA1 * row.gamesPlayed);
   } else if (typeof context.playmakingAttribution === 'number') {
     // Legacy artifact — no 5v5 split. Estimate 5v5 share by EV TOI.
     playmaking = row.primaryAssists * context.playmakingAttribution * evShareOfTOI;
@@ -532,19 +534,15 @@ export function computeSkaterWAR(
     notes.push('Playmaking unavailable — attribution missing on context.');
   }
 
-  // --- Component 2b: Secondary Playmaking — VOLUME form at 5v5 (v7.0).
-  //
-  // Mirrors v7.0 primary-playmaking switch. Same reasoning: the v6.x
-  // residual form was structurally backwards (computed only over
-  // goal-shots, which forces residual ≈ 0 for elite players). Switch
-  // to volume form `α₂ × assistedShotG_5v5_A2` with α₂ = data-derived
-  // variance share from cross-correlation, no hardcoded caps.
+  // --- Component 2b: Secondary Playmaking — position-centered 5v5 volume.
+  // Mirrors primary playmaking centering so 0 = average peer at F/D.
   let secondaryPlaymaking = 0;
+  const meanA2 = context.meanA2PerGame?.[posKeyForAssists] ?? 0;
   if (
     typeof row.assistedShotG_5v5_A2 === 'number' &&
     typeof context.secondaryPlaymakingAttribution === 'number'
   ) {
-    secondaryPlaymaking = context.secondaryPlaymakingAttribution * row.assistedShotG_5v5_A2;
+    secondaryPlaymaking = context.secondaryPlaymakingAttribution * (row.assistedShotG_5v5_A2 - meanA2 * row.gamesPlayed);
   } else if (typeof context.secondaryPlaymakingAttribution === 'number') {
     secondaryPlaymaking = row.secondaryAssists * context.secondaryPlaymakingAttribution * evShareOfTOI;
     if (row.secondaryAssists > 0) {
