@@ -152,9 +152,11 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       color: "",
       desc: s.hasRapm === false
         ? 'Requires a RAPM artifact for this season — not yet built.'
-        : 'PP xGF contribution above what a league-average PP skater would produce in the same PP minutes. Share-weighted by actual on-ice skater count during each PP window.',
+        : s.hasStRapm
+          ? 'Ridge-regressed 5v4 PP offense (xGF/60 above league average × PP hours), isolating teammates and PK opponents.'
+          : 'PP xGF contribution above what a league-average PP skater would produce in the same PP minutes. Share-weighted by actual on-ice skater count during each PP window.',
       pending: s.hasRapm === false || (c.powerPlay === 0 && (!result.gamesPlayed || result.gamesPlayed === 0)),
-      sourceLabel: 'rapm artifact.ppXGF − leaguePpXgfPerMin × ppMinutes',
+      sourceLabel: s.hasStRapm ? 'rapm v6 ppOffense × ppHours' : 'rapm artifact.ppXGF − leaguePpXgfPerMin × ppMinutes',
     },
     {
       key: 'penaltyKill',
@@ -163,10 +165,32 @@ export default function WARBreakdown({ result, title, playerName, width = 720, c
       color: "",
       desc: s.hasRapm === false
         ? 'Requires a RAPM artifact for this season — not yet built.'
-        : 'PK defensive value — expected opposing xG at league PK rate minus opposing xG actually allowed while this player defended. Positive = team gave up less than average PK while this skater was on.',
+        : s.hasStRapm
+          ? 'Ridge-regressed 4v5 PK defense (opposing xGA/60 suppressed vs league average × PK hours), isolating teammates and PP opponents.'
+          : 'PK defensive value — expected opposing xG at league PK rate minus opposing xG actually allowed while this player defended. Positive = team gave up less than average PK while this skater was on.',
       pending: s.hasRapm === false || (c.penaltyKill === 0 && (!result.gamesPlayed || result.gamesPlayed === 0)),
-      sourceLabel: 'rapm artifact.pkXGA − leaguePkXgaPerMin × pkMinutes (sign-flipped)',
+      sourceLabel: s.hasStRapm ? 'rapm v6 pkDefense × pkHours' : 'rapm artifact.pkXGA − leaguePkXgaPerMin × pkMinutes (sign-flipped)',
     },
+    ...(s.hasOtEn ? [
+      {
+        key: 'ot3v3' as const,
+        label: '3v3 OT',
+        value: c.ot3v3,
+        color: "",
+        desc: 'Share-weighted (1/3) 3v3 overtime xGF − xGA (symmetric expected net = 0).',
+        pending: false,
+        sourceLabel: 'rapm v6 otXGF − otXGA',
+      },
+      {
+        key: 'emptyNet' as const,
+        label: 'Empty net',
+        value: c.emptyNet,
+        color: "",
+        desc: 'Share-weighted 6v5 attacking and 5v6 defending xG relative to league empty-net rates.',
+        pending: false,
+        sourceLabel: 'rapm v6 enOff/enDef vs league EN rates',
+      },
+    ] : []),
     {
       key: 'faceoffs',
       label: 'Faceoffs',
@@ -572,6 +596,16 @@ source: ${seg.sourceLabel}`}
         <ul className="war-notes">
           {result.notes.map((n, i) => <li key={i}>{n}</li>)}
         </ul>
+      )}
+
+      {!compact && (s.rateOffense != null || s.qualityOffense != null) && (
+        <p className="war-footer" style={{ marginTop: 8 }}>
+          <strong>5v5 Shot Profile (context only, not added to WAR):</strong>
+          {s.rateOffense != null && ` shot volume off ${fmt(s.rateOffense, 2)} shots/60`}
+          {s.rateDefense != null && ` · def ${fmt(s.rateDefense, 2)} shots/60`}
+          {s.qualityOffense != null && ` · shot quality off ${fmt(s.qualityOffense * 100, 2)}% xG/shot`}
+          {s.qualityDefense != null && ` · def ${fmt(s.qualityDefense * 100, 2)}% xG/shot`}
+        </p>
       )}
 
       {/*

@@ -383,7 +383,7 @@ const BASE = (() => {
   return base;
 })();
 
-const CACHE_KEY_PREFIX = 'war_tables_v6_16_';
+const CACHE_KEY_PREFIX = 'war_tables_v6_17_';
 
 const loadedBySeason = new Map<string, WARTables>();
 const loadPromiseBySeason = new Map<string, Promise<WARTables | null>>();

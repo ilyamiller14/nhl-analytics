@@ -1001,7 +1001,10 @@ function attachShotsToWindows(windows, shots) {
 // Skater-count assumption: subtract 1 for goalie. If goalie is pulled
 // (very rare on PP/PK and only with seconds left), count is off by 1 but
 // the window is short enough that the error is negligible.
-function accumulatePPPK(game, shifts, xgLookup, perPlayerPP, perPlayerPK, leagueTotals) {
+function accumulatePPPK(
+  game, shifts, xgLookup, perPlayerPP, perPlayerPK, leagueTotals,
+  goalieIds, stWindows, perPlayerOT, perPlayerEN, enLeagueTotals,
+) {
   const byPeriod = new Map();
   for (const s of shifts) {
     if (!INCLUDED_PERIODS.has(s.period)) continue;
@@ -1009,6 +1012,7 @@ function accumulatePPPK(game, shifts, xgLookup, perPlayerPP, perPlayerPK, league
     byPeriod.get(s.period).push(s);
   }
   const shots = extractShots(game, xgLookup);
+  const gSet = goalieIds || new Set();
   for (const [period, periodShifts] of byPeriod) {
     const boundaries = new Set();
     for (const s of periodShifts) {
@@ -1034,26 +1038,85 @@ function accumulatePPPK(game, shifts, xgLookup, perPlayerPP, perPlayerPK, league
       }
       const homeSet = [...new Set(home)];
       const awaySet = [...new Set(away)];
-      const homeCount = homeSet.length;
-      const awayCount = awaySet.length;
-      if (homeCount === awayCount) continue; // not a ST window (5v5 or 4v4 or 3v3)
-      // Subtract goalie from skater count (assume goalie in net — on PP
-      // / PK without the goalie pulled, which is the common case).
-      const homeSkaters = Math.max(1, homeCount - 1);
-      const awaySkaters = Math.max(1, awayCount - 1);
-      // Skate-count minus 1 leaves skaters only. Determine PP side.
-      const homeIsPP = homeSkaters > awaySkaters;
+      const homeHasG = gSet.size > 0 ? homeSet.some(pid => gSet.has(pid)) : true;
+      const awayHasG = gSet.size > 0 ? awaySet.some(pid => gSet.has(pid)) : true;
+      const homeSkaters = gSet.size > 0 ? homeSet.filter(pid => !gSet.has(pid)) : homeSet.slice(0, Math.max(1, homeSet.length - 1));
+      const awaySkaters = gSet.size > 0 ? awaySet.filter(pid => !gSet.has(pid)) : awaySet.slice(0, Math.max(1, awaySet.length - 1));
+      const minutes = dur / 60;
+
+      // Case A: Empty-net (exactly one goalie pulled — 6v5 / 5v6)
+      if (gSet.size > 0 && homeHasG !== awayHasG && perPlayerEN && enLeagueTotals) {
+        const atkIsHome = !homeHasG; // team with pulled goalie attacks with extra skater
+        const atkPlayers = atkIsHome ? homeSkaters : awaySkaters;
+        const defPlayers = atkIsHome ? awaySkaters : homeSkaters;
+        if (atkPlayers.length === 0 || defPlayers.length === 0) continue;
+        const atkTeamId = atkIsHome ? game.homeTeamId : game.awayTeamId;
+        let atkXgf = 0;
+        for (const s of shots) {
+          if (s.period !== period || s.timeSec < start || s.timeSec >= end) continue;
+          if (s.teamId === atkTeamId) atkXgf += s.xGoal || 0;
+        }
+        const atkShare = 1 / atkPlayers.length;
+        const defShare = 1 / defPlayers.length;
+        for (const pid of atkPlayers) {
+          const cur = perPlayerEN.get(pid) || { offXgf: 0, offMin: 0, defXga: 0, defMin: 0 };
+          cur.offXgf += atkXgf * atkShare;
+          cur.offMin += minutes;
+          perPlayerEN.set(pid, cur);
+        }
+        for (const pid of defPlayers) {
+          const cur = perPlayerEN.get(pid) || { offXgf: 0, offMin: 0, defXga: 0, defMin: 0 };
+          cur.defXga += atkXgf * defShare;
+          cur.defMin += minutes;
+          perPlayerEN.set(pid, cur);
+        }
+        enLeagueTotals.offXgf += atkXgf;
+        enLeagueTotals.offTeamMin += minutes;
+        enLeagueTotals.defXga += atkXgf;
+        enLeagueTotals.defTeamMin += minutes;
+        continue;
+      }
+
+      // Case B: 3v3 Overtime (period 4, both goalies in, 3 skaters each)
+      if (period === 4 && homeHasG && awayHasG && homeSkaters.length === 3 && awaySkaters.length === 3 && perPlayerOT) {
+        let homeXgf = 0, awayXgf = 0;
+        for (const s of shots) {
+          if (s.period !== period || s.timeSec < start || s.timeSec >= end) continue;
+          if (s.teamId === game.homeTeamId) homeXgf += s.xGoal || 0;
+          else if (s.teamId === game.awayTeamId) awayXgf += s.xGoal || 0;
+        }
+        const share = 1 / 3;
+        for (const pid of homeSkaters) {
+          const cur = perPlayerOT.get(pid) || { xgf: 0, xga: 0, minutes: 0 };
+          cur.xgf += homeXgf * share;
+          cur.xga += awayXgf * share;
+          cur.minutes += minutes;
+          perPlayerOT.set(pid, cur);
+        }
+        for (const pid of awaySkaters) {
+          const cur = perPlayerOT.get(pid) || { xgf: 0, xga: 0, minutes: 0 };
+          cur.xgf += awayXgf * share;
+          cur.xga += homeXgf * share;
+          cur.minutes += minutes;
+          perPlayerOT.set(pid, cur);
+        }
+        continue;
+      }
+
+      // Case C: Special teams (both goalies in, unequal skaters)
+      if (!homeHasG || !awayHasG) continue;
+      if (homeSkaters.length === awaySkaters.length) continue;
+      const homeIsPP = homeSkaters.length > awaySkaters.length;
       const ppTeam = homeIsPP ? 'home' : 'away';
-      const ppPlayers = homeIsPP ? homeSet : awaySet;
-      const pkPlayers = homeIsPP ? awaySet : homeSet;
-      const ppSkaterShare = 1 / (homeIsPP ? homeSkaters : awaySkaters);
-      const pkSkaterShare = 1 / (homeIsPP ? awaySkaters : homeSkaters);
-      // Accumulate xG for this window — sum all shots that fall in it.
+      const ppPlayers = homeIsPP ? homeSkaters : awaySkaters;
+      const pkPlayers = homeIsPP ? awaySkaters : homeSkaters;
+      if (ppPlayers.length === 0 || pkPlayers.length === 0) continue;
+      const ppSkaterShare = 1 / ppPlayers.length;
+      const pkSkaterShare = 1 / pkPlayers.length;
       let windowPpXgf = 0;
       for (const s of shots) {
         if (s.period !== period) continue;
         if (s.timeSec < start || s.timeSec >= end) continue;
-        // PP xGF = shots by the PP team
         if (
           (ppTeam === 'home' && s.teamId === game.homeTeamId) ||
           (ppTeam === 'away' && s.teamId === game.awayTeamId)
@@ -1061,27 +1124,130 @@ function accumulatePPPK(game, shifts, xgLookup, perPlayerPP, perPlayerPK, league
           windowPpXgf += s.xGoal || 0;
         }
       }
-      const minutes = dur / 60;
-      // Update PP players
+      // Update share-weighted legacy accumulators
       for (const pid of ppPlayers) {
         const cur = perPlayerPP.get(pid) || { xgf: 0, minutes: 0 };
         cur.xgf += windowPpXgf * ppSkaterShare;
         cur.minutes += minutes;
         perPlayerPP.set(pid, cur);
       }
-      // Update PK players (they defend against ppXgf)
       for (const pid of pkPlayers) {
         const cur = perPlayerPK.get(pid) || { xga: 0, minutes: 0 };
         cur.xga += windowPpXgf * pkSkaterShare;
         cur.minutes += minutes;
         perPlayerPK.set(pid, cur);
       }
-      // League-level running totals for baseline derivation.
       leagueTotals.ppXGF += windowPpXgf;
       leagueTotals.ppTeamMinutes += minutes;
       leagueTotals.pkTeamMinutes += minutes;
+
+      // Save pure 5v4 / 4v5 windows for ridge-regressed ST RAPM
+      if (stWindows && ppPlayers.length === 5 && pkPlayers.length === 4) {
+        stWindows.push({
+          ppPlayers,
+          pkPlayers,
+          durationSec: dur,
+          ppXGF: windowPpXgf,
+          homeIsPP,
+          gameId: game.gameId,
+        });
+      }
     }
   }
+}
+
+// Sparse design + 5-fold CV ridge solver for 5v4 PP offense & 4v5 PK defense.
+function buildSTDesign(stWindows, playerIdx) {
+  const n = playerIdx.size;
+  const nRows = stWindows.length;
+  const rowPtr = new Int32Array(nRows + 1);
+  let nnz = 0;
+  for (let i = 0; i < nRows; i++) {
+    const w = stWindows[i];
+    let c = 1; // stVenue (+0.5 / -0.5)
+    for (const pid of w.ppPlayers) if (playerIdx.has(pid)) c++;
+    for (const pid of w.pkPlayers) if (playerIdx.has(pid)) c++;
+    rowPtr[i + 1] = c;
+    nnz += c;
+  }
+  for (let i = 1; i < rowPtr.length; i++) rowPtr[i] += rowPtr[i - 1];
+  const colIdx = new Int32Array(nnz);
+  const vals = new Float64Array(nnz);
+  const venueCol = 2 * n;
+  for (let i = 0; i < nRows; i++) {
+    const w = stWindows[i];
+    let cur = rowPtr[i];
+    for (const pid of w.ppPlayers) {
+      const ci = playerIdx.get(pid);
+      if (ci !== undefined) { colIdx[cur] = ci; vals[cur] = 1; cur++; }
+    }
+    for (const pid of w.pkPlayers) {
+      const ci = playerIdx.get(pid);
+      if (ci !== undefined) { colIdx[cur] = n + ci; vals[cur] = 1; cur++; }
+    }
+    colIdx[cur] = venueCol;
+    vals[cur] = w.homeIsPP ? 0.5 : -0.5;
+  }
+  return { rowPtr, colIdx, vals, nRows, nCols: 2 * n + 1 };
+}
+
+function solveSTRapm(stWindows, playerIdx) {
+  const n = playerIdx.size;
+  if (!stWindows || stWindows.length < 500 || n === 0) return null;
+  let totXgf = 0, totHours = 0;
+  for (const w of stWindows) { totXgf += w.ppXGF; totHours += w.durationSec / 3600; }
+  const meanRate = totHours > 0 ? totXgf / totHours : 0;
+  const Xst = buildSTDesign(stWindows, playerIdx);
+  const y = new Float64Array(stWindows.length);
+  const wt = new Float64Array(stWindows.length);
+  for (let i = 0; i < stWindows.length; i++) {
+    const h = stWindows[i].durationSec / 3600;
+    wt[i] = h;
+    y[i] = h > 0 ? (stWindows[i].ppXGF / h) - meanRate : 0;
+  }
+  // 5-fold CV over ST grid
+  const stGrid = [5, 15, 50, 150, 400];
+  const gameIds = [...new Set(stWindows.map(w => w.gameId))].sort((a, b) => a - b);
+  const foldOfGame = new Map();
+  gameIds.forEach((gid, i) => foldOfGame.set(gid, i % 5));
+  let bestLambda = 50, bestMse = Infinity;
+  for (const lam of stGrid) {
+    let seSum = 0, wSum = 0;
+    for (let f = 0; f < 5; f++) {
+      const trW = stWindows.filter(w => foldOfGame.get(w.gameId) !== f);
+      const Xtr = buildSTDesign(trW, playerIdx);
+      const ytr = new Float64Array(trW.length);
+      const wtr = new Float64Array(trW.length);
+      for (let i = 0; i < trW.length; i++) {
+        const h = trW[i].durationSec / 3600;
+        wtr[i] = h;
+        ytr[i] = h > 0 ? (trW[i].ppXGF / h) - meanRate : 0;
+      }
+      const btr = stwmv(Xtr, ytr, wtr);
+      const betaF = conjugateGradient(Xtr, wtr, btr, lam, { maxIter: 200, tol: 1e-5 });
+      for (let i = 0; i < stWindows.length; i++) {
+        if (foldOfGame.get(stWindows[i].gameId) !== f) continue;
+        let pred = 0;
+        for (let k = Xst.rowPtr[i]; k < Xst.rowPtr[i + 1]; k++) pred += Xst.vals[k] * betaF[Xst.colIdx[k]];
+        const err = y[i] - pred;
+        seSum += wt[i] * err * err;
+        wSum += wt[i];
+      }
+    }
+    const mse = wSum > 0 ? seSum / wSum : Infinity;
+    console.log(`[rapm-st]   CV λ=${lam}: mse=${mse.toFixed(4)}`);
+    if (mse < bestMse) { bestMse = mse; bestLambda = lam; }
+  }
+  console.log(`[rapm-st] Solving full ST RAPM (${stWindows.length} 5v4 windows, λ=${bestLambda})...`);
+  const b = stwmv(Xst, y, wt);
+  const beta = conjugateGradient(Xst, wt, b, bestLambda, { maxIter: 300, tol: 1e-6 });
+  const ppOff = new Float64Array(n);
+  const pkDef = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    ppOff[i] = beta[i];
+    pkDef[i] = -beta[i + n]; // sign-flip so positive = suppresses opposing PP xGA
+  }
+  return { ppOff, pkDef, lambda: bestLambda, venue: beta[2 * n], windows: stWindows.length, meanRate };
 }
 
 // ============================================================================
@@ -1177,9 +1343,9 @@ function buildSparseDesign(windows, playerIdx) {
     for (const pid of w.awayPlayers) if (playerIdx.has(pid)) qualAway++;
     // Row A (home scoring): offense on home + defense on away + 2 nuisance (state + venue)
     rowPtr[2 * i + 1] = qualHome + qualAway + 2;
-    // Row B (away scoring): offense on away + defense on home + 1 nuisance (state)
-    rowPtr[2 * i + 2] = qualAway + qualHome + 1;
-    nnz += 2 * (qualHome + qualAway) + 3;
+    // Row B (away scoring): offense on away + defense on home + 2 nuisance (state + venue)
+    rowPtr[2 * i + 2] = qualAway + qualHome + 2;
+    nnz += 2 * (qualHome + qualAway) + 4;
   }
   for (let i = 1; i < rowPtr.length; i++) rowPtr[i] += rowPtr[i - 1];
   const colIdx = new Int32Array(nnz);
@@ -1202,9 +1368,10 @@ function buildSparseDesign(windows, playerIdx) {
     colIdx[cursor] = NUISANCE_BASE + (homeStateOff >= 0 ? homeStateOff : 4); // fallback to tied×P2
     vals[cursor] = 1;
     cursor++;
-    // Venue nuisance: +1 only on home-scoring rows.
+    // Venue nuisance: symmetric +0.5 home / -0.5 away so it measures true
+    // home-ice lift without absorbing half of the baseline mean.
     colIdx[cursor] = NUISANCE_BASE + VENUE_COL_OFFSET;
-    vals[cursor] = 1;
+    vals[cursor] = 0.5;
     cursor++;
 
     // Row B — away scoring
@@ -1222,8 +1389,11 @@ function buildSparseDesign(windows, playerIdx) {
     colIdx[cursor] = NUISANCE_BASE + (awayStateOff >= 0 ? awayStateOff : 4);
     vals[cursor] = 1;
     cursor++;
+    colIdx[cursor] = NUISANCE_BASE + VENUE_COL_OFFSET;
+    vals[cursor] = -0.5;
+    cursor++;
   }
-  return { rowPtr, colIdx, vals, nRows, nCols: 2 * n + N_NUISANCE_COLS };
+  return { rowPtr, colIdx, vals, nRows, nCols: 2 * n + N_NUISANCE_COLS, isMain5v5: true };
 }
 
 /**
@@ -1243,6 +1413,13 @@ function buildResponses(windows /* , isOffense (ignored) */) {
   const nRows = 2 * windows.length;
   const y = new Float64Array(nRows);
   const w = new Float64Array(nRows);
+  let totXgf = 0, totHours = 0;
+  for (let i = 0; i < windows.length; i++) {
+    const wn = windows[i];
+    totXgf += (wn.homeXGF || 0) + (wn.awayXGF || 0);
+    totHours += wn.durationSec / 3600;
+  }
+  const yMean = totHours > 0 ? totXgf / (2 * totHours) : 0;
   for (let i = 0; i < windows.length; i++) {
     const wn = windows[i];
     const hours = wn.durationSec / 3600;
@@ -1250,8 +1427,8 @@ function buildResponses(windows /* , isOffense (ignored) */) {
     w[2 * i + 1] = hours;
     const homeXGF = wn.homeXGF || 0;
     const awayXGF = wn.awayXGF || 0;
-    y[2 * i] = hours > 0 ? homeXGF / hours : 0;      // home-scoring row
-    y[2 * i + 1] = hours > 0 ? awayXGF / hours : 0;  // away-scoring row
+    y[2 * i] = hours > 0 ? (homeXGF / hours) - yMean : 0;      // home-scoring row (zero-centered)
+    y[2 * i + 1] = hours > 0 ? (awayXGF / hours) - yMean : 0;  // away-scoring row (zero-centered)
   }
   return { y, w };
 }
@@ -1351,10 +1528,16 @@ function normalMatvec(X, v, w, lambda, ridgeDiag = null) {
   // Apply diag(w)
   for (let i = 0; i < Xv.length; i++) Xv[i] *= w[i];
   const out = stmv(X, Xv);
+  // Leave trailing nuisance columns (score-state × period + venue) practically
+  // unpenalized so empirical home-ice and score-state lifts are never crushed
+  // toward 0 when player λ is large.
+  const nPlayerCols = X.nCols > N_NUISANCE_COLS && X.isMain5v5 ? X.nCols - N_NUISANCE_COLS : X.nCols;
   if (ridgeDiag) {
-    for (let j = 0; j < out.length; j++) out[j] += lambda * ridgeDiag[j] * v[j];
+    for (let j = 0; j < nPlayerCols; j++) out[j] += lambda * ridgeDiag[j] * v[j];
+    for (let j = nPlayerCols; j < X.nCols; j++) out[j] += 1e-4 * v[j];
   } else {
-    for (let j = 0; j < out.length; j++) out[j] += lambda * v[j];
+    for (let j = 0; j < nPlayerCols; j++) out[j] += lambda * v[j];
+    for (let j = nPlayerCols; j < X.nCols; j++) out[j] += 1e-4 * v[j];
   }
   return out;
 }
@@ -1536,18 +1719,27 @@ function selectLambdaFiveFoldCV(X, weights, y, lambdaGrid) {
   // playmaking + deeper replacement bar, elite-WAR is already at the top
   // edge of public-consensus range. CV-min would widen RAPM coefficients
   // and overshoot consensus.
+  // Paired 1-SE rule: compare fold-by-fold MSE DIFFERENCES against min-MSE λ
+  // so shared game-difficulty variance across folds (±2.1) doesn't blow out
+  // the threshold and push λ all the way to the top of the grid (10,000).
   const sortedByLambda = results.slice().sort((a, b) => a.lambda - b.lambda);
   const minMseEntry = results.slice().sort((a, b) => a.mse - b.mse)[0];
-  const oneSeThreshold = minMseEntry.mse + minMseEntry.seMean;
-  const eligible = sortedByLambda.filter(r => r.mse <= oneSeThreshold);
+  const eligible = sortedByLambda.filter(r => {
+    if (r.lambda === minMseEntry.lambda) return true;
+    const diffs = r.foldMse.map((m, i) => m - minMseEntry.foldMse[i]);
+    const meanD = diffs.reduce((a, b) => a + b, 0) / K_FOLDS;
+    const varD = diffs.reduce((a, b) => a + (b - meanD) ** 2, 0) / Math.max(1, K_FOLDS - 1);
+    const seD = Math.sqrt(varD / K_FOLDS);
+    return meanD <= seD;
+  });
   const oneSeBest = eligible.length > 0
-    ? eligible[eligible.length - 1]  // largest λ that's within 1 SE
+    ? eligible[eligible.length - 1]
     : minMseEntry;
   console.log(
     `[rapm]   min-MSE λ  = ${minMseEntry.lambda} (MSE = ${minMseEntry.mse.toFixed(4)} ± ${minMseEntry.seMean.toFixed(4)})`
   );
   console.log(
-    `[rapm]   1-SE-rule  = ${oneSeBest.lambda} (MSE = ${oneSeBest.mse.toFixed(4)}; threshold = ${oneSeThreshold.toFixed(4)})  ← chosen`
+    `[rapm]   paired 1-SE = ${oneSeBest.lambda} (MSE = ${oneSeBest.mse.toFixed(4)})  ← chosen`
   );
   return {
     lambda: oneSeBest.lambda,
@@ -1759,6 +1951,20 @@ function buildPositionPrior({
   let rookieCount = 0;
   let priorRAPMCount = 0;
   let cohortFallbackCount = 0;
+  // Center prior-season RAPM around its own mean so a prior built with an
+  // uncentered baseline never injects a DC offset into the zero-centered fit.
+  let priorOffMean = 0, priorDefMean = 0;
+  if (priorSeasonRAPM) {
+    let po = 0, pd = 0, pn = 0;
+    for (const pid of qualified) {
+      const pe = priorSeasonRAPM[pid];
+      if (!pe) continue;
+      po += pe.offense ?? 0;
+      pd += -(pe.defense ?? 0);
+      pn += 1;
+    }
+    if (pn > 0) { priorOffMean = po / pn; priorDefMean = pd / pn; }
+  }
   for (const pid of qualified) {
     const i = playerIdx.get(pid);
     const pos = positions.get(pid);
@@ -1767,11 +1973,11 @@ function buildPositionPrior({
     const priorEntry = priorSeasonRAPM ? priorSeasonRAPM[pid] : null;
     const isRookie = priorSeasonPlayers && priorSeasonPlayers.size > 0 && !priorSeasonPlayers.has(pid);
     if (priorEntry) {
-      // Bacon T2a — use prior-season RAPM directly. Sign-flip defense
+      // Bacon T2a — use centered prior-season RAPM directly. Sign-flip defense
       // back to raw "opponent xGF/60" (positive = worse) since the
       // artifact stores it sign-flipped (positive = good).
-      mu[i] = priorEntry.offense ?? 0;
-      mu[i + nPlayers] = -(priorEntry.defense ?? 0);
+      mu[i] = (priorEntry.offense ?? 0) - priorOffMean;
+      mu[i + nPlayers] = -(priorEntry.defense ?? 0) - priorDefMean;
       priorRAPMCount += 1;
     } else if (isRookie) {
       mu[i] = rookieEntryOffense;
@@ -2016,10 +2222,35 @@ async function main() {
   const teamOnIceHours = new Map();  // teamId -> hours
   // Per-player GP tracking
   const playerGames = new Map();     // playerId -> Set<gameId>
-  // Special-teams accumulators (populated in parallel with the 5v5 pass)
+  // Special-teams, 3v3 OT, and empty-net accumulators (populated in parallel with 5v5 pass)
   const perPlayerPP = new Map();   // pid -> { xgf, minutes }
   const perPlayerPK = new Map();   // pid -> { xga, minutes }
+  const perPlayerOT = new Map();   // pid -> { xgf, xga, minutes }
+  const perPlayerEN = new Map();   // pid -> { offXgf, offMin, defXga, defMin }
+  const stWindows = [];
   const stLeagueTotals = { ppXGF: 0, ppTeamMinutes: 0, pkTeamMinutes: 0 };
+  const enLeagueTotals = { offXgf: 0, offTeamMin: 0, defXga: 0, defTeamMin: 0 };
+
+  // Fetch official NHL goalie IDs BEFORE the game loop so accumulatePPPK
+  // cleanly separates 5v4 PP/PK, 3v3 OT, and 6v5/5v6 empty-net windows.
+  const goalieIds = new Set();
+  for (let start = 0; ; start += 100) {
+    const gUrl =
+      `https://api.nhle.com/stats/rest/en/goalie/summary?isAggregate=false&isGame=false` +
+      `&sort=%5B%7B%22property%22%3A%22playerId%22%2C%22direction%22%3A%22ASC%22%7D%5D` +
+      `&start=${start}&limit=100` +
+      `&cayenneExp=gameTypeId%3D2%20and%20seasonId%3C%3D${SEASON}%20and%20seasonId%3E%3D${SEASON}`;
+    try {
+      const gJson = await fetchJSON(gUrl, { retries: 2, timeoutMs: 20000 });
+      const rows = (gJson && gJson.data) || [];
+      for (const r of rows) if (r && r.playerId) goalieIds.add(r.playerId);
+      if (rows.length < 100) break;
+    } catch (err) {
+      console.warn(`[rapm] WARN: goalie summary fetch failed at start=${start}: ${err.message}`);
+      break;
+    }
+  }
+  console.log(`[rapm] Loaded ${goalieIds.size} official NHL goalie IDs before shift scan`);
 
   const gameIds = [...games.keys()];
   let shiftsFetched = 0;
@@ -2048,8 +2279,11 @@ async function main() {
       const windows = enumerateShiftWindows(game, diskShifts);
       const shots = extractShots(game, xgLookup);
       attachShotsToWindows(windows, shots);
-      // Parallel ST pass (disk-cache path)
-      accumulatePPPK(game, diskShifts, xgLookup, perPlayerPP, perPlayerPK, stLeagueTotals);
+      // Parallel ST / OT / EN pass (disk-cache path)
+      accumulatePPPK(
+        game, diskShifts, xgLookup, perPlayerPP, perPlayerPK, stLeagueTotals,
+        goalieIds, stWindows, perPlayerOT, perPlayerEN, enLeagueTotals,
+      );
       for (const w of windows) {
         const hours = w.durationSec / 3600;
         for (const teamId of [w.homeTeamId, w.awayTeamId]) {
@@ -2212,9 +2446,11 @@ async function main() {
     const shots = extractShots(game, xgLookup);
     attachShotsToWindows(windows, shots);
 
-    // Parallel pass: PP / PK accumulation. Reuses shifts + xG lookup;
-    // no extra network calls. Emits per-player ppXGF / pkXGA / minutes.
-    accumulatePPPK(game, shifts, xgLookup, perPlayerPP, perPlayerPK, stLeagueTotals);
+    // Parallel pass: PP / PK / 3v3 OT / Empty-Net accumulation.
+    accumulatePPPK(
+      game, shifts, xgLookup, perPlayerPP, perPlayerPK, stLeagueTotals,
+      goalieIds, stWindows, perPlayerOT, perPlayerEN, enLeagueTotals,
+    );
 
     // Track per-team totals
     for (const w of windows) {
@@ -2271,29 +2507,7 @@ async function main() {
     process.exit(1);
   }
 
-  // Fetch official NHL goalie IDs for SEASON so ZERO goalies ever enter
-  // the 5v5 ridge design matrix X, qualified list, rookie prior, median
-  // TOI, or ST league rates. (enumerateShiftWindows keeps 6-per-side to
-  // detect 5v5 shifts, then we strip the goalies right here.)
-  const goalieIds = new Set();
-  for (let start = 0; ; start += 100) {
-    const gUrl =
-      `https://api.nhle.com/stats/rest/en/goalie/summary?isAggregate=false&isGame=false` +
-      `&sort=%5B%7B%22property%22%3A%22playerId%22%2C%22direction%22%3A%22ASC%22%7D%5D` +
-      `&start=${start}&limit=100` +
-      `&cayenneExp=gameTypeId%3D2%20and%20seasonId%3C%3D${SEASON}%20and%20seasonId%3E%3D${SEASON}`;
-    try {
-      const gJson = await fetchJSON(gUrl, { retries: 2, timeoutMs: 20000 });
-      const rows = (gJson && gJson.data) || [];
-      for (const r of rows) if (r && r.playerId) goalieIds.add(r.playerId);
-      if (rows.length < 100) break;
-    } catch (err) {
-      console.warn(`[rapm] WARN: goalie summary fetch failed at start=${start}: ${err.message}`);
-      break;
-    }
-  }
-  // Fallback safety net: also drop any player in war_goalies if present
-  // and strip any player from perPlayerPP/PK/windows whose id is in goalieIds.
+  // Strip goalies from 5v5 windows, playerGames, ST/OT/EN accumulators
   console.log(`[rapm] Excluding ${goalieIds.size} official NHL goalies from RAPM design matrix & ST totals`);
   if (goalieIds.size > 0) {
     for (const w of allWindows) {
@@ -2304,6 +2518,8 @@ async function main() {
       playerGames.delete(gid);
       perPlayerPP.delete(gid);
       perPlayerPK.delete(gid);
+      perPlayerOT.delete(gid);
+      perPlayerEN.delete(gid);
     }
   }
 
@@ -2805,6 +3021,22 @@ async function main() {
   const leaguePkXgaPerMin =
     totalPkPlayerMin > 0 ? totalPkXgaShare / totalPkPlayerMin : 0;
 
+  // Empty-net league rates (share-weighted to match per-skater fields)
+  let totalEnOffXgf = 0, totalEnOffMin = 0, totalEnDefXga = 0, totalEnDefMin = 0;
+  for (const en of perPlayerEN.values()) {
+    totalEnOffXgf += en.offXgf; totalEnOffMin += en.offMin;
+    totalEnDefXga += en.defXga; totalEnDefMin += en.defMin;
+  }
+  const leagueEnOffXgfPerMin = totalEnOffMin > 0 ? totalEnOffXgf / totalEnOffMin : 0;
+  const leagueEnDefXgaPerMin = totalEnDefMin > 0 ? totalEnDefXga / totalEnDefMin : 0;
+
+  // Solve ridge-regressed 5v4 PP offense & 4v5 PK defense RAPM
+  console.log(`[rapm-st] Running 5v4/4v5 ridge regression over ${stWindows.length} pure ST windows...`);
+  const stRapm = solveSTRapm(stWindows, playerIdx);
+  if (stRapm) {
+    console.log(`[rapm-st] Done: λ=${stRapm.lambda}, stVenue=${stRapm.venue.toFixed(4)} xGF/60, meanPP=${stRapm.meanRate.toFixed(2)} xGF/60`);
+  }
+
   // Data-based lowSample flag (zero hardcoded GP cutoff):
   // Ridge precision scales as ρ_i = c · medianTOI / TOI_i, so each player's
   // effective share of current-season data vs prior is:
@@ -2830,6 +3062,8 @@ async function main() {
     const dataWeight = medianSkaterMinutes > 0 ? mins / (mins + medianSkaterMinutes) : 1;
     const pp = perPlayerPP.get(pid) || { xgf: 0, minutes: 0 };
     const pk = perPlayerPK.get(pid) || { xga: 0, minutes: 0 };
+    const ot = perPlayerOT.get(pid) || { xgf: 0, xga: 0, minutes: 0 };
+    const en = perPlayerEN.get(pid) || { offXgf: 0, offMin: 0, defXga: 0, defMin: 0 };
     const entry = {
       offense: Number(betaOff[idx].toFixed(4)),
       defense: Number(betaDef[idx].toFixed(4)),
@@ -2846,6 +3080,19 @@ async function main() {
       ppMinutes: Number(pp.minutes.toFixed(2)),
       pkXGA: Number(pk.xga.toFixed(4)),
       pkMinutes: Number(pk.minutes.toFixed(2)),
+      // Schema v6: ridge-regressed isolated 5v4 PP offense & 4v5 PK defense
+      ...(stRapm ? {
+        ppOffense: Number(stRapm.ppOff[idx].toFixed(4)),
+        pkDefense: Number(stRapm.pkDef[idx].toFixed(4)),
+      } : {}),
+      // Schema v6: 3v3 OT and empty-net (6v5/5v6) share-weighted xG
+      otXGF: Number(ot.xgf.toFixed(4)),
+      otXGA: Number(ot.xga.toFixed(4)),
+      otMinutes: Number(ot.minutes.toFixed(2)),
+      enOffXGF: Number(en.offXgf.toFixed(4)),
+      enOffMinutes: Number(en.offMin.toFixed(2)),
+      enDefXGA: Number(en.defXga.toFixed(4)),
+      enDefMinutes: Number(en.defMin.toFixed(2)),
       // Phase 2 — rate/quality split (auxiliary regressions, NOT summed
       // into WAR). rateOffense = shots/60 lift over RAPM baseline;
       // qualityOffense = xG-per-shot lift; defense are sign-flipped
@@ -2903,7 +3150,7 @@ async function main() {
     // (and pre-prior) values remain available as `offenseStandard` /
     // `defenseStandard` per player; the prior-informed-but-pre-shrink
     // values are not separately persisted (would need a third snapshot).
-    schemaVersion: priorMeta ? 5 : 2,
+    schemaVersion: stRapm ? 6 : (priorMeta ? 5 : 2),
     computedAt: new Date().toISOString(),
     gamesAnalyzed: shiftsFetched,
     shiftsAnalyzed: allWindows.length,
@@ -2934,6 +3181,16 @@ async function main() {
     // leaguePpXgfPerMin × player.ppMinutes.
     leaguePpXgfPerMin: Number(leaguePpXgfPerMin.toFixed(4)),
     leaguePkXgaPerMin: Number(leaguePkXgaPerMin.toFixed(4)),
+    leagueEnOffXgfPerMin: Number(leagueEnOffXgfPerMin.toFixed(4)),
+    leagueEnDefXgaPerMin: Number(leagueEnDefXgaPerMin.toFixed(4)),
+    ...(stRapm ? {
+      stRapm: {
+        lambda: stRapm.lambda,
+        windows: stRapm.windows,
+        venue: Number(stRapm.venue.toFixed(4)),
+        meanPpXgfPer60: Number(stRapm.meanRate.toFixed(4)),
+      },
+    } : {}),
     players,
   };
 

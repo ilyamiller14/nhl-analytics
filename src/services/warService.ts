@@ -149,8 +149,10 @@ export interface WARComponents {
   faceoffs: number;           // (FO% − 0.5) × attempts × faceoffValuePerWin (centers)
   turnovers: number;          // takeaways × TA-value − giveaways × GA-value
   micro: number;              // always 0; hits/blocks excluded per literature
-  powerPlay: number;          // PP xGF above league-average PP rate × PP minutes
-  penaltyKill: number;        // PK xGA suppression below league-average PK rate × PK minutes (positive = good)
+  powerPlay: number;          // isolated PP RAPM offense × PP hrs (fallback: share-weighted ppXGF − league)
+  penaltyKill: number;        // isolated PK RAPM defense × PK hrs (fallback: league − share-weighted pkXGA)
+  ot3v3: number;              // 3v3 OT share-weighted (xGF − xGA)
+  emptyNet: number;           // 6v5/5v6 empty-net share-weighted xG vs league EN rates
   // SPECIAL TEAMS: not currently credited in this formula. Our WAR
   // tables carry only toiPpSeconds / toiShSeconds (time-on-ice splits),
   // not per-player PP-xG or PK-xGA-against. Computing isolated PP/PK
@@ -211,6 +213,13 @@ export interface WARResult {
     turnoverShrinkage: number | null;
     finishingShrinkage: number | null;
     hasRapm?: boolean;
+    hasStRapm?: boolean;
+    hasOtEn?: boolean;
+    // Auxiliary 5v5 rate/quality context (NOT summed into WAR — descriptive only)
+    rateOffense?: number | null;
+    rateDefense?: number | null;
+    qualityOffense?: number | null;
+    qualityDefense?: number | null;
     season: string;
   };
   dataComplete: boolean;      // true = all inputs available; false = missing fields
@@ -1046,20 +1055,56 @@ export function computeSkaterWAR(
   //
   // Both are 0 for players who didn't play any ST minutes, which is
   // the replacement-level default — no credit, no penalty.
+  // --- Special teams (PP / PK) — Schema v6 uses ridge-regressed isolated
+  // 5v4 PP offense & 4v5 PK defense (controlling for PP1 teammates and
+  // elite PK opponents, no ×1/5 or ×1/4 needed). Older artifacts (v2–v5)
+  // fall back cleanly to share-weighted ppXGF/pkXGA vs league rate.
   let powerPlay = 0;
   let penaltyKill = 0;
+  const hasStRapm =
+    rapmEntry != null &&
+    typeof rapmEntry.ppOffense === 'number' &&
+    typeof rapmEntry.pkDefense === 'number';
   if (rapmEntry && typeof rapmEntry.ppMinutes === 'number' && rapmEntry.ppMinutes > 0) {
-    const leagueRate = (rapm as any)?.leaguePpXgfPerMin;
-    if (typeof leagueRate === 'number' && leagueRate > 0) {
-      const expectedPpXgf = leagueRate * rapmEntry.ppMinutes;
-      powerPlay = (rapmEntry.ppXGF || 0) - expectedPpXgf;
+    if (hasStRapm && typeof rapmEntry.ppOffense === 'number') {
+      powerPlay = rapmEntry.ppOffense * (rapmEntry.ppMinutes / 60);
+    } else {
+      const leagueRate = (rapm as any)?.leaguePpXgfPerMin;
+      if (typeof leagueRate === 'number' && leagueRate > 0) {
+        powerPlay = (rapmEntry.ppXGF || 0) - leagueRate * rapmEntry.ppMinutes;
+      }
     }
   }
   if (rapmEntry && typeof rapmEntry.pkMinutes === 'number' && rapmEntry.pkMinutes > 0) {
-    const leagueRate = (rapm as any)?.leaguePkXgaPerMin;
-    if (typeof leagueRate === 'number' && leagueRate > 0) {
-      const expectedPkXga = leagueRate * rapmEntry.pkMinutes;
-      penaltyKill = expectedPkXga - (rapmEntry.pkXGA || 0);
+    if (hasStRapm && typeof rapmEntry.pkDefense === 'number') {
+      penaltyKill = rapmEntry.pkDefense * (rapmEntry.pkMinutes / 60);
+    } else {
+      const leagueRate = (rapm as any)?.leaguePkXgaPerMin;
+      if (typeof leagueRate === 'number' && leagueRate > 0) {
+        penaltyKill = leagueRate * rapmEntry.pkMinutes - (rapmEntry.pkXGA || 0);
+      }
+    }
+  }
+
+  // --- 3v3 OT & Empty-Net (6v5/5v6) — Schema v6 share-weighted xG impact.
+  // 3v3 OT is symmetric (expected net = 0); EN compares attacking 6v5 and
+  // defending 5v6 to their respective league-average EN rates.
+  const hasOtEn =
+    rapmEntry != null &&
+    (typeof rapmEntry.otMinutes === 'number' || typeof rapmEntry.enOffMinutes === 'number');
+  const ot3v3 =
+    rapmEntry && typeof rapmEntry.otXGF === 'number' && typeof rapmEntry.otXGA === 'number'
+      ? rapmEntry.otXGF - rapmEntry.otXGA
+      : 0;
+  let emptyNet = 0;
+  if (rapmEntry) {
+    const enOffRate = rapm?.leagueEnOffXgfPerMin ?? 0;
+    const enDefRate = rapm?.leagueEnDefXgaPerMin ?? 0;
+    if (typeof rapmEntry.enOffMinutes === 'number' && rapmEntry.enOffMinutes > 0 && enOffRate > 0) {
+      emptyNet += (rapmEntry.enOffXGF || 0) - enOffRate * rapmEntry.enOffMinutes;
+    }
+    if (typeof rapmEntry.enDefMinutes === 'number' && rapmEntry.enDefMinutes > 0 && enDefRate > 0) {
+      emptyNet += enDefRate * rapmEntry.enDefMinutes - (rapmEntry.enDefXGA || 0);
     }
   }
 
@@ -1078,7 +1123,8 @@ export function computeSkaterWAR(
   //   what the passer shares with the shooter. α capped [0.3, 0.7].
   const rawGAR = finishing + playmaking + secondaryPlaymaking
     + evOffense + evDefense
-    + faceoffs + turnovers + micro + penalties + powerPlay + penaltyKill;
+    + faceoffs + turnovers + micro + penalties + powerPlay + penaltyKill
+    + ot3v3 + emptyNet;
 
   // --- Replacement adjustment.
   // Replacement = 10th-percentile GAR per game among qualified players
@@ -1158,6 +1204,8 @@ export function computeSkaterWAR(
       penalties,
       powerPlay,
       penaltyKill,
+      ot3v3,
+      emptyNet,
       replacementAdjust,
       totalGAR,
       rawGAR,
@@ -1186,6 +1234,12 @@ export function computeSkaterWAR(
       turnoverShrinkage: context.turnoverShrinkage ?? null,
       finishingShrinkage: context.finishingShrinkage ?? null,
       hasRapm: !!(rapmEntry && (rapm as any)?.leaguePpXgfPerMin > 0),
+      hasStRapm,
+      hasOtEn,
+      rateOffense: rapmEntry?.rateOffense ?? null,
+      rateDefense: rapmEntry?.rateDefense ?? null,
+      qualityOffense: rapmEntry?.qualityOffense ?? null,
+      qualityDefense: rapmEntry?.qualityDefense ?? null,
       season,
     },
     dataComplete: true,
@@ -1203,7 +1257,7 @@ function skaterPlaceholder(
       finishing: 0, playmaking: 0, secondaryPlaymaking: 0,
       evOffense: 0, evDefense: 0,
       faceoffs: 0, turnovers: 0, micro: 0,
-      penalties: 0, powerPlay: 0, penaltyKill: 0,
+      penalties: 0, powerPlay: 0, penaltyKill: 0, ot3v3: 0, emptyNet: 0,
       replacementAdjust: 0,
       totalGAR: 0, rawGAR: 0,
     },

@@ -41,6 +41,18 @@ export interface RAPMPlayerEntry {
   ppMinutes?: number;  // PP minutes played
   pkXGA?: number;      // sum of opposing xGF while player on PK (share-weighted)
   pkMinutes?: number;  // PK minutes played
+  // Schema v6: ridge-regressed isolated 5v4 PP offense & 4v5 PK defense
+  // (per-hour team xG deltas, teammates & opponents regressed out).
+  ppOffense?: number;
+  pkDefense?: number;
+  // Schema v6: 3v3 OT and empty-net (6v5/5v6) share-weighted xG
+  otXGF?: number;
+  otXGA?: number;
+  otMinutes?: number;
+  enOffXGF?: number;
+  enOffMinutes?: number;
+  enDefXGA?: number;
+  enDefMinutes?: number;
   // Schema v3 (Bacon prior-informed) — pre-prior coefficients persisted
   // for diagnostic audit. `offense`/`defense` are the prior-informed
   // values; these `*Standard` fields are the standard-ridge first-pass
@@ -127,7 +139,7 @@ export interface RAPMPartnerShrinkMetadata {
 
 export interface RAPMArtifact {
   season: string;              // "20252026"
-  schemaVersion: 1 | 2 | 3 | 4 | 5;    // v2: PP/PK; v3: Bacon ridge prior; v4: T2b covariates; v5: partner-pair shrinkage
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6;    // v6: ST ridge RAPM + 3v3 OT + EN + centered covariates
   computedAt: string;
   gamesAnalyzed: number;
   shiftsAnalyzed: number;
@@ -142,10 +154,18 @@ export interface RAPMArtifact {
   leagueBaselineXGA60: number;
   leaguePpXgfPerMin?: number;  // schema v2: league PP xG / team-minute of PP
   leaguePkXgaPerMin?: number;  // schema v2: mirror of leaguePpXgfPerMin
+  leagueEnOffXgfPerMin?: number; // schema v6: league 6v5 EN xGF / skater-minute
+  leagueEnDefXgaPerMin?: number; // schema v6: league 5v6 EN xGA / skater-minute
+  stRapm?: {
+    lambda: number;
+    windows: number;
+    venue: number;
+    meanPpXgfPer60: number;
+  };
   players: Record<string, RAPMPlayerEntry>;
 }
 
-const CACHE_KEY = 'rapm_5v5_v1';
+const CACHE_KEY = 'rapm_5v5_v2';
 
 // Same derivation pattern as warTableService: derive the origin that
 // hosts the Pages site from the worker URL in api.ts. In dev the worker
@@ -192,7 +212,7 @@ function isValidArtifact(obj: unknown): obj is RAPMArtifact {
   const a = obj as Partial<RAPMArtifact>;
   return (
     typeof a.season === 'string' &&
-    (a.schemaVersion === 1 || a.schemaVersion === 2 || a.schemaVersion === 3 || a.schemaVersion === 4 || a.schemaVersion === 5) &&
+    (a.schemaVersion === 1 || a.schemaVersion === 2 || a.schemaVersion === 3 || a.schemaVersion === 4 || a.schemaVersion === 5 || a.schemaVersion === 6) &&
     typeof a.players === 'object' &&
     a.players !== null
   );

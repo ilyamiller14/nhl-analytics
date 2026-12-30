@@ -110,7 +110,8 @@ describe('computeSkaterWAR — invariants', () => {
     const c = res.components;
     const sumGoals =
       c.finishing + c.playmaking + c.secondaryPlaymaking + c.evOffense + c.evDefense +
-      c.faceoffs + c.turnovers + c.micro + c.penalties + c.replacementAdjust;
+      c.faceoffs + c.turnovers + c.micro + c.penalties + c.powerPlay + c.penaltyKill +
+      c.ot3v3 + c.emptyNet + c.replacementAdjust;
     expect(sumGoals).toBeCloseTo(c.totalGAR, 6);
   });
 
@@ -129,6 +130,7 @@ describe('computeSkaterWAR — invariants', () => {
       c.finishing / gpw + c.playmaking / gpw + c.secondaryPlaymaking / gpw +
       c.evOffense / gpw + c.evDefense / gpw +
       c.faceoffs / gpw + c.turnovers / gpw + c.micro / gpw + c.penalties / gpw +
+      c.powerPlay / gpw + c.penaltyKill / gpw + c.ot3v3 / gpw + c.emptyNet / gpw +
       c.replacementAdjust / gpw;
     expect(sumWins).toBeCloseTo(res.WAR, 6);
   });
@@ -486,5 +488,40 @@ describe('computeSkaterWAR — math audit regression guards', () => {
     expect(centered.WAR).toBeCloseTo(uncentered.WAR, 6);
     // Replacement adjustment shifts up by the exact same position offset.
     expect(centered.components.replacementAdjust).toBeGreaterThan(uncentered.components.replacementAdjust);
+  });
+
+  it('uses isolated ST RAPM (ppOffense/pkDefense) and adds 3v3 OT + Empty Net into rawGAR/WAR', () => {
+    const ctx = makeContext();
+    const rapm: any = {
+      season: '20262027',
+      leaguePpXgfPerMin: 0.03,
+      leaguePkXgaPerMin: 0.03,
+      leagueEnOffXgfPerMin: 0.05,
+      leagueEnDefXgaPerMin: 0.05,
+      players: {
+        '777': {
+          offense: 0, defense: 0, gp: 30, minutes: 500, lowSample: false, positionCohort: 'F',
+          ppMinutes: 120, pkMinutes: 60,
+          ppOffense: 1.5, pkDefense: 0.8,
+          otXGF: 0.9, otXGA: 0.4, otMinutes: 15,
+          enOffXGF: 0.8, enOffMinutes: 10, // expected 0.5 -> +0.3
+          enDefXGA: 0.3, enDefMinutes: 10, // expected 0.5 -> +0.2
+        },
+        '778': { offense: 0, defense: 0, gp: 30, minutes: 500, lowSample: false, positionCohort: 'F' },
+      },
+    };
+    const row: WARSkaterRow = { ...kucherovLikeRow(), playerId: 777, gamesPlayed: 30 };
+    const res = computeSkaterWAR(row, ctx, rapm);
+    expect(res.sources.hasStRapm).toBe(true);
+    expect(res.sources.hasOtEn).toBe(true);
+    expect(res.components.powerPlay).toBeCloseTo(3.0, 5);   // 1.5 * (120/60)
+    expect(res.components.penaltyKill).toBeCloseTo(0.8, 5); // 0.8 * (60/60)
+    expect(res.components.ot3v3).toBeCloseTo(0.5, 5);       // 0.9 - 0.4
+    expect(res.components.emptyNet).toBeCloseTo(0.5, 5);    // (0.8-0.5)+(0.5-0.3)
+    const c = res.components;
+    const sum = c.finishing + c.playmaking + c.secondaryPlaymaking + c.evOffense + c.evDefense +
+      c.faceoffs + c.turnovers + c.micro + c.penalties + c.powerPlay + c.penaltyKill +
+      c.ot3v3 + c.emptyNet + c.replacementAdjust;
+    expect(sum / ctx.marginalGoalsPerWin).toBeCloseTo(res.WAR, 6);
   });
 });
